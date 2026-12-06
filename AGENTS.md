@@ -2,7 +2,7 @@
 
 Rust port of barryvdh/laravel-dompdf: render HTML views to PDF in Laravel for Rust. Community package, not affiliated with Laravel.
 
-This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/20bae50ff528a04c8f11b943d0d52dbf24b9e2d8/STANDARDS.md)
+This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/7f36222967538223988e71de6553097976d93889/STANDARDS.md)
 at the kit commit pinned in `kit.toml`. The skills in `.agents/skills/` teach the workflows; read the
 matching one before you start:
 

@@ -78,6 +78,15 @@ See the [guide](docs/index.md).
 47 tests · 110 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
+<!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-purifier`](https://github.com/bowerbird-si/laravel-rust-purifier) ([docs](https://oss.bowerbird.si/purifier/)): clean untrusted rich HTML with an allow-list before rendering PDFs.
+- [`laravel-rust-image`](https://github.com/bowerbird-si/laravel-rust-image) ([docs](https://oss.bowerbird.si/image/)): resize and re-encode images before embedding them in PDFs.
+- [`oxblade`](https://github.com/bowerbird-si/oxblade) ([docs](https://oss.bowerbird.si/oxblade/)): render Blade templates directly into PDF 1.7 from Laravel views.
+- [`oxshelf`](https://github.com/bowerbird-si/oxshelf): self-hosted wiki exporting books and pages with laravel-rust-pdf.
+<!-- /kit:related -->
+
 ## Contributing
 
 Issues and pull requests are welcome, of any size: bug reports, failing test cases, docs fixes, new

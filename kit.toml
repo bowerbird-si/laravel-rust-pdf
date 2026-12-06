@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.2.8"
-commit = "20bae50ff528a04c8f11b943d0d52dbf24b9e2d8"
+version = "0.3.2"
+commit = "7f36222967538223988e71de6553097976d93889"
 
 [package]
 name = "laravel-rust-pdf"
@@ -21,6 +21,22 @@ used_in_bowerbird = false       # true only when Bowerbird runs it
 [readme]
 listed = true                  # true once the package's listing on oss.bowerbird.si is approved; the site lists only packages with true
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
+
+[[readme.related]]
+package = "laravel-rust-purifier"
+why = "clean untrusted rich HTML with an allow-list before rendering PDFs"
+
+[[readme.related]]
+package = "laravel-rust-image"
+why = "resize and re-encode images before embedding them in PDFs"
+
+[[readme.related]]
+package = "oxblade"
+why = "render Blade templates directly into PDF 1.7 from Laravel views"
+
+[[readme.related]]
+package = "oxshelf"
+why = "self-hosted wiki exporting books and pages with laravel-rust-pdf"
 
 [ci]
 services = []                   # postgres, redis, mysql: started by `kit ci` in CI
