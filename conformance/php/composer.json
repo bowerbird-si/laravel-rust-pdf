@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-pdf-conformance",
+    "description": "The PHP oracle for laravel-rust-pdf's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "barryvdh/laravel-dompdf": "v3.1.2"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
