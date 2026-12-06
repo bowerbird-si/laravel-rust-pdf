@@ -34,3 +34,10 @@ path = "fuzz_targets/paper_and_headers.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "font_and_image"
+path = "fuzz_targets/font_and_image.rs"
+test = false
+doc = false
+bench = false
