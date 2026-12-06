@@ -211,7 +211,7 @@ impl ResourceResolver for LocalResourceResolver {
 /// Still enforces `data:` URI size budgets and rejects remote URLs unless allowed.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryResourceResolver {
-    assets: BTreeMap<String, Vec<u8>>,
+    assets: BTreeMap<PathBuf, Vec<u8>>,
 }
 
 impl MemoryResourceResolver {
@@ -220,9 +220,11 @@ impl MemoryResourceResolver {
         Self::default()
     }
 
-    /// Inserts a named asset payload.
+    /// Inserts an asset under its normalized path. Paths escaping the memory root are ignored.
     pub fn insert(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
-        self.assets.insert(name.into(), bytes);
+        if let Some(key) = memory_key(Path::new(&name.into())) {
+            self.assets.insert(key, bytes);
+        }
     }
 }
 
@@ -246,13 +248,9 @@ impl ResourceResolver for MemoryResourceResolver {
             )));
         }
         let candidate = resolve_local_candidate(trimmed, base);
-        let key = candidate.to_string_lossy();
-        let key = key.trim_start_matches("./").trim_start_matches('/');
-        if let Some(bytes) = self
-            .assets
-            .get(key)
-            .or_else(|| candidate.to_str().and_then(|path| self.assets.get(path)))
-        {
+        let key = memory_key(&candidate)
+            .ok_or_else(|| PdfError::ResourceDenied(format!("asset {trimmed:?} escapes the memory root")))?;
+        if let Some(bytes) = self.assets.get(&key) {
             if bytes.len() > options.limits.max_asset_bytes {
                 return Err(PdfError::LimitExceeded(format!(
                     "asset {trimmed:?} exceeds limit of {} bytes",
@@ -262,12 +260,29 @@ impl ResourceResolver for MemoryResourceResolver {
             return Ok(ResolvedResource {
                 bytes: bytes.clone(),
                 mime_type: guess_mime_from_name(trimmed),
-                resolved_path: Some(candidate),
+                resolved_path: Some(if candidate.is_absolute() {
+                    Path::new("/").join(key)
+                } else {
+                    key
+                }),
             });
         }
         // Fallback to confined local reads if chroot is configured
         LocalResourceResolver.resolve(reference, base, options)
     }
+}
+
+fn memory_key(path: &Path) -> Option<PathBuf> {
+    let mut key = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(segment) => key.push(segment),
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir if key.pop() => {}
+            Component::ParentDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(key)
 }
 
 fn extract_scheme(reference: &str) -> Option<String> {
@@ -558,6 +573,8 @@ pub fn validate_remote_url_with_addresses(
 }
 
 /// Returns `true` only for globally routable unicast IP addresses.
+///
+/// Special-purpose ranges are excluded. IPv4-mapped IPv6 addresses use the embedded IPv4 policy.
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_ipv4(v4),
@@ -565,34 +582,38 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+// IANA's special-purpose registries include some globally reachable service addresses.
+// This policy excludes those special assignments too, not just private addresses.
 const fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    // 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8 (loopback),
-    // 169.254.0.0/16 (link-local), 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 (multicast/reserved)
-    !(o[0] == 0
-        || o[0] == 10
-        || o[0] == 127
-        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
-        || (o[0] == 169 && o[1] == 254)
-        || (o[0] == 172 && (o[1] & 0b1111_0000) == 16)
-        || (o[0] == 192 && o[1] == 168)
-        || o[0] >= 224)
+    let [a, b, c, _] = ip.octets();
+    !matches!(
+        (a, b, c),
+        (0 | 10 | 127 | 224..=255, _, _) // This network, private, loopback, multicast, reserved
+            | (100, 64..=127, _) // Shared address space
+            | (169, 254, _) // Link-local
+            | (172, 16..=31, _) | (192, 168, _) // Private use
+            | (192, 0, 0 | 2) | (192, 88, 99) // Protocol assignments, TEST-NET-1, 6to4 relay
+            | (192, 31, 196) | (192, 52, 193) | (192, 175, 48) // AS112 and AMT
+            | (198, 18 | 19, _) // Benchmarking
+            | (198, 51, 100) | (203, 0, 113) // TEST-NET-2 and TEST-NET-3
+    )
 }
 
 const fn is_public_ipv6(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-        return false;
-    }
-    let segs = ip.segments();
-    // Unique local fc00::/7, link-local fe80::/10
-    if (segs[0] & 0xfe00) == 0xfc00 || (segs[0] & 0xffc0) == 0xfe80 {
-        return false;
-    }
-    // IPv4-mapped ::ffff:0:0/96
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_public_ipv4(v4);
     }
-    true
+    let [a, b, c, ..] = ip.segments();
+    // Global unicast only. Exclude IETF assignments (including Teredo, benchmarking
+    // and ORCHID), documentation, 6to4 and Direct Delegation AS112.
+    matches!(a, 0x2000..=0x3fff)
+        && !matches!(
+            (a, b, c),
+            (0x2001, 0..=0x01ff | 0x0db8, _)
+                | (0x2002, _, _)
+                | (0x2620, 0x004f, 0x8000)
+                | (0x3fff, 0..=0x0fff, _)
+        )
 }
 
 /// Decodes a `data:` URI (base64 or percent-encoded) while enforcing `max_bytes`.

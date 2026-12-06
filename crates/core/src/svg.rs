@@ -91,12 +91,15 @@ pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64, limits: &ResourceLimits) -> 
     }
     let xml = std::str::from_utf8(xml_bytes)
         .map_err(|e| PdfError::Render(format!("SVG is not valid UTF-8: {e}")))?;
+    check_xml_depth(xml, limits.max_nesting_depth.min(64))?;
 
     let doc = XmlDocument::parse_with_options(
         xml,
         ParsingOptions {
             nodes_limit: limits.max_svg_nodes,
-            ..ParsingOptions::default()
+            // Entities declared in DTDs could introduce markup not seen by the preflight.
+            allow_dtd: false,
+            entity_resolver: None,
         },
     )
     .map_err(|e| match e {
@@ -153,24 +156,6 @@ pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64, limits: &ResourceLimits) -> 
         ));
     }
 
-    // Validate the entire XML tree, even branches unsupported by the painter.
-    let max_depth = limits.max_nesting_depth.min(64);
-    let mut walk = vec![doc.root().children()];
-    while let Some(children) = walk.last_mut() {
-        if let Some(node) = children.next() {
-            if node.is_element() {
-                if walk.len() > max_depth {
-                    return Err(PdfError::LimitExceeded(
-                        "SVG XML nesting depth exceeded limit".to_owned(),
-                    ));
-                }
-                walk.push(node.children());
-            }
-        } else {
-            walk.pop();
-        }
-    }
-
     let mut commands = Vec::new();
     let mut remaining = limits.max_path_ops;
     walk_svg_node(root, SvgPaintState::default(), &mut commands, &mut remaining)?;
@@ -182,6 +167,74 @@ pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64, limits: &ResourceLimits) -> 
         commands,
         path_ops: limits.max_path_ops - remaining,
     })
+}
+
+// Only count markup here. roxmltree still validates XML names, balanced tags, and syntax.
+// Each search consumes its input and does not revisit the skipped text.
+fn check_xml_depth(mut xml: &str, max_depth: usize) -> Result<()> {
+    let mut depth = 0usize;
+    while let Some((_, markup)) = xml.split_once('<') {
+        let literal = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")]
+            .into_iter()
+            .find_map(|(prefix, end)| markup.strip_prefix(prefix).map(|body| (body, end)));
+        if let Some((body, end)) = literal {
+            let Some((_, rest)) = body.split_once(end) else {
+                break;
+            };
+            xml = rest;
+            continue;
+        }
+        let declaration = markup.starts_with('!');
+        let closing = markup.starts_with('/');
+        if !declaration && !closing && depth >= max_depth {
+            return Err(PdfError::LimitExceeded(
+                "SVG XML nesting depth exceeded limit".to_owned(),
+            ));
+        }
+        let Some(end) = xml_markup_end(markup, declaration) else {
+            break;
+        };
+        if closing {
+            depth = depth.saturating_sub(1);
+        } else if !declaration && !markup[..end].ends_with('/') {
+            depth += 1;
+        }
+        xml = &markup[end + 1..];
+    }
+    Ok(())
+}
+
+fn xml_markup_end(markup: &str, declaration: bool) -> Option<usize> {
+    let mut quote = None;
+    let mut subset_depth = 0usize;
+    let bytes = markup.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(end) = quote {
+            if end == byte {
+                quote = None;
+            }
+        } else if declaration && bytes[i..].starts_with(b"<!--") {
+            let (_, rest) = markup[i + 4..].split_once("-->")?;
+            i = markup.len() - rest.len();
+            continue;
+        } else if declaration && bytes[i..].starts_with(b"<?") {
+            let (_, rest) = markup[i + 2..].split_once("?>")?;
+            i = markup.len() - rest.len();
+            continue;
+        } else {
+            match byte {
+                b'\'' | b'"' => quote = Some(byte),
+                b'[' if declaration => subset_depth += 1,
+                b']' if declaration => subset_depth = subset_depth.saturating_sub(1),
+                b'>' if subset_depth == 0 => return Some(i),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn walk_svg_node(
@@ -752,4 +805,21 @@ fn next_num(s: &str, i: &mut usize) -> Option<f64> {
         return None;
     }
     s[start..*i].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_depth_preflight_skips_doctype_markup() -> Result<()> {
+        let xml = r#"<!DOCTYPE svg [
+            <!ENTITY sample "<fake><deep>">
+            <!-- ]> <ignored> -->
+            <?hint ]> <also-ignored> ?>
+        ]><svg><g/></svg>"#;
+        check_xml_depth(xml, 2)?;
+        assert!(matches!(check_xml_depth(xml, 1), Err(PdfError::LimitExceeded(_))));
+        Ok(())
+    }
 }

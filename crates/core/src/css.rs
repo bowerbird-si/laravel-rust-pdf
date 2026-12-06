@@ -1,5 +1,6 @@
 //! CSS 2.1 and CSS Paged Media Level 3 parser, selector matcher, and style cascade.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::error::{PdfError, Result};
@@ -330,42 +331,50 @@ impl SimpleSelector {
         (a, b, c)
     }
 
-    fn matches(&self, dom: &DomTree, node_id: NodeId) -> bool {
+    fn matches(&self, dom: &DomTree, node_id: NodeId, work: &SelectorWork) -> Result<bool> {
         let NodeKind::Element { tag, attrs, .. } = &dom.node(node_id).kind else {
-            return false;
+            return Ok(false);
         };
         if let Some(ref req_tag) = self.tag
             && req_tag != "*"
             && !tag.eq_ignore_ascii_case(req_tag)
         {
-            return false;
+            return Ok(false);
         }
         if let Some(ref req_id) = self.id {
-            let matches_id = attrs
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("id") && v.trim() == req_id);
-            if !matches_id {
-                return false;
+            work.charge(attrs.len())?;
+            let Some((_, id)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("id")) else {
+                return Ok(false);
+            };
+            work.charge(1 + id.len() / 16)?;
+            if id.trim() != req_id {
+                return Ok(false);
             }
         }
         if !self.classes.is_empty() {
+            work.charge(attrs.len())?;
             let class_attr = attrs
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("class"))
                 .map(|(_, v)| v.as_str())
                 .unwrap_or("");
+            // Account for rescanning the class attribute for each required class.
+            work.charge(self.classes.len().saturating_mul(1 + class_attr.len() / 16))?;
             for req_class in &self.classes {
                 if !class_attr.split_ascii_whitespace().any(|c| c == req_class) {
-                    return false;
+                    return Ok(false);
                 }
             }
         }
-        for req_attr in &self.attrs {
-            if !attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(req_attr)) {
-                return false;
+        if !self.attrs.is_empty() {
+            work.charge(self.attrs.len().saturating_mul(1 + attrs.len()))?;
+            for req_attr in &self.attrs {
+                if !attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(req_attr)) {
+                    return Ok(false);
+                }
             }
         }
-        true
+        Ok(true)
     }
 }
 
@@ -394,36 +403,65 @@ impl ComplexSelector {
         total
     }
 
-    fn matches(&self, dom: &DomTree, node_id: NodeId) -> bool {
-        if self.parts.is_empty() || !self.parts[0].matches(dom, node_id) {
-            return false;
+    fn matches(&self, dom: &DomTree, node_id: NodeId, work: &SelectorWork) -> Result<bool> {
+        work.charge(1)?;
+        if self.parts.is_empty() || !self.parts[0].matches(dom, node_id, work)? {
+            return Ok(false);
         }
-        self.match_rest(dom, node_id, 1)
+        if self.parts.len() == 1 {
+            return Ok(true);
+        }
+
+        let mut chain = vec![node_id];
+        while let Some(parent) = dom.node(chain[chain.len() - 1]).parent {
+            work.charge(1)?;
+            chain.push(parent);
+        }
+        if self.parts.len() > chain.len() {
+            return Ok(false);
+        }
+
+        // previous[j] means that the preceding part could match chain[j].
+        // For descendants, a running prefix OR makes each transition O(1).
+        let mut previous = vec![false; chain.len()];
+        let mut current = previous.clone();
+        previous[0] = true;
+        for (i, part) in self.parts.iter().enumerate().skip(1) {
+            work.charge(chain.len() - 1)?;
+            let mut reachable = false;
+            let mut any_match = false;
+            for j in 1..chain.len() {
+                reachable =
+                    previous[j - 1] || (reachable && self.combinators[i - 1] == Combinator::Descendant);
+                current[j] = reachable && part.matches(dom, chain[j], work)?;
+                any_match |= current[j];
+            }
+            if !any_match {
+                return Ok(false);
+            }
+            std::mem::swap(&mut previous, &mut current);
+            // The recycled first row can no longer match the subject.
+            current[0] = false;
+        }
+        Ok(true)
+    }
+}
+
+/// Aggregate selector matching work for one layout, including repeated measurements.
+pub(crate) struct SelectorWork(Cell<usize>);
+
+impl SelectorWork {
+    pub(crate) fn new() -> Self {
+        Self(Cell::new(10_000_000))
     }
 
-    fn match_rest(&self, dom: &DomTree, current: NodeId, idx: usize) -> bool {
-        if idx >= self.parts.len() {
-            return true;
-        }
-        let comb = self.combinators[idx - 1];
-        match comb {
-            Combinator::Child => {
-                let Some(parent) = dom.node(current).parent else {
-                    return false;
-                };
-                self.parts[idx].matches(dom, parent) && self.match_rest(dom, parent, idx + 1)
-            }
-            Combinator::Descendant => {
-                let mut cur = dom.node(current).parent;
-                while let Some(anc) = cur {
-                    if self.parts[idx].matches(dom, anc) && self.match_rest(dom, anc, idx + 1) {
-                        return true;
-                    }
-                    cur = dom.node(anc).parent;
-                }
-                false
-            }
-        }
+    fn charge(&self, count: usize) -> Result<()> {
+        let remaining =
+            self.0.get().checked_sub(count).ok_or_else(|| {
+                PdfError::LimitExceeded("CSS selector matching work exceeded limit".to_owned())
+            })?;
+        self.0.set(remaining);
+        Ok(())
     }
 }
 
@@ -608,7 +646,8 @@ impl Stylesheet {
         parent: &ComputedStyle,
         dpi: f64,
         root_font_size: f64,
-    ) -> ComputedStyle {
+        work: &SelectorWork,
+    ) -> Result<ComputedStyle> {
         let mut style = ComputedStyle::inherit_from(parent);
         if let Some(tag) = dom.tag_name(node_id) {
             apply_ua_defaults(tag, &mut style);
@@ -621,7 +660,7 @@ impl Stylesheet {
         for rule in &self.rules {
             let mut best_spec: Option<(u16, u16, u16)> = None;
             for sel in &rule.selectors {
-                if sel.matches(dom, node_id) {
+                if sel.matches(dom, node_id, work)? {
                     let spec = sel.specificity();
                     if best_spec.is_none_or(|b| spec > b) {
                         best_spec = Some(spec);
@@ -660,7 +699,7 @@ impl Stylesheet {
             }
         }
 
-        style
+        Ok(style)
     }
 }
 
@@ -2126,4 +2165,37 @@ fn split_declarations(body: &str) -> Vec<&str> {
         out.push(&body[start..]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::html::parse_html;
+
+    #[test]
+    fn selector_work_is_charged_for_each_state() -> Result<()> {
+        let options = EngineOptions::default();
+        let ancestors = "div ".repeat(20);
+        let html = format!(
+            "<article>{}<span></span>{}</article>",
+            "<div>".repeat(36),
+            "</div>".repeat(36),
+        );
+        let dom = parse_html(&html, &options.limits, false)?;
+        let span = (0..dom.nodes.len())
+            .find(|&id| dom.tag_name(id) == Some("span"))
+            .ok_or_else(|| PdfError::Render("missing test span".to_owned()))?;
+        let selectors = parse_selector_list(&format!("section > {ancestors}span, article > {ancestors}span"));
+        assert_eq!(selectors.len(), 2);
+
+        // A budget sized to the DP state space, far below the number of paths.
+        let work = SelectorWork(Cell::new(1_000));
+        assert!(!selectors[0].matches(&dom, span, &work)?);
+        assert!(selectors[1].matches(&dom, span, &SelectorWork(Cell::new(1_000)))?);
+        assert!(matches!(
+            selectors[0].matches(&dom, span, &work),
+            Err(PdfError::LimitExceeded(ref msg)) if msg.contains("CSS selector matching")
+        ));
+        Ok(())
+    }
 }

@@ -156,6 +156,59 @@ fn remote_policy_enforces_opt_in_allowlist_ports_and_public_ips() {
 }
 
 #[test]
+fn special_address_ranges_are_not_public_unicast() {
+    for ip in [
+        "0.1.2.3",
+        "100.64.0.1",
+        "100.127.255.255",
+        "192.0.0.9",
+        "192.0.2.1",
+        "192.31.196.1",
+        "192.52.193.1",
+        "192.88.99.1",
+        "192.175.48.1",
+        "198.18.0.1",
+        "198.19.255.255",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "::8.8.8.8",
+        "::ffff:127.0.0.1",
+        "::ffff:192.0.2.1",
+        "64:ff9b::808:808",
+        "64:ff9b:1::808:808",
+        "100::1",
+        "2001::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:db8::1",
+        "2002:808:808::1",
+        "2620:4f:8000::1",
+        "3fff::1",
+        "3fff:fff::1",
+        "ff00::1",
+    ] {
+        assert!(!is_public_ip(ip.parse().expect("special address")), "{ip}");
+    }
+    for ip in [
+        "8.8.8.8",
+        "100.63.255.255",
+        "100.128.0.0",
+        "198.20.0.0",
+        "::ffff:8.8.8.8",
+        "2001:4860:4860::8888",
+        "2606:4700:4700::1111",
+    ] {
+        assert!(is_public_ip(ip.parse().expect("public address")), "{ip}");
+    }
+}
+
+#[test]
 fn resource_quotas_reject_oversized_html_nesting_pages_and_assets() {
     // 1. HTML size limit
     let mut doc = Document::new();
@@ -504,6 +557,84 @@ fn svg_checks_xml_and_path_budgets_and_converted_dimensions() {
 }
 
 #[test]
+fn svg_rejects_depth_before_parsing_the_tree() {
+    let mut resolver = MemoryResourceResolver::new();
+    // An unclosed document would fail XML parsing. The depth limit must take precedence.
+    let deep = format!("<svg>{}", "<g>".repeat(512));
+    resolver.insert("deep.svg", deep.into_bytes());
+    resolver.insert(
+        "shallow.svg",
+        br#"<?xml version="1.0"?><svg><?hint <g >?><g title="> /">
+        <![CDATA[<fake><deep>]]><!-- <fake><deep> --><rect width="10" height="10"/>
+        <rect width="10" height="10"/></g></svg>"#
+            .to_vec(),
+    );
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    doc.options_mut().limits.max_nesting_depth = 3;
+    doc.load_html("<img src=deep.svg>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("SVG XML nesting")));
+    doc.load_html("<img src=shallow.svg>");
+    assert!(doc.output().is_ok());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+}
+
+#[test]
+fn html_depth_is_checked_during_construction() {
+    // The depth quota must fire before the node quota later in the input.
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_nesting_depth = 8;
+    doc.options_mut().limits.max_html_nodes = 32;
+    for tag in ["div", "template"] {
+        doc.load_html(format!(
+            "{}X{}",
+            format!("<{tag}>").repeat(512),
+            format!("</{tag}>").repeat(512)
+        ));
+        assert!(
+            matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("HTML element nesting"))
+        );
+    }
+}
+
+#[test]
+fn oversized_wrapped_and_preformatted_text_respect_layout_budgets() {
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_pages = 1;
+    doc.load_html(format!(
+        "<div style='width:20pt'>{}</div>",
+        "word ".repeat(100_000)
+    ));
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("page count")));
+
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_draw_ops = 2;
+    doc.load_html(format!("<pre>{}</pre>", "line\n".repeat(100_000)));
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("drawing")));
+
+    // Blank lines are still layout work, including during table measurement.
+    doc.load_html(format!(
+        "<table><tr><td><pre>{}</pre></td></tr></table>",
+        "\n".repeat(100_000)
+    ));
+    assert!(
+        matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("layout line work"))
+    );
+}
+
+#[test]
+fn long_descendant_selectors_match_without_combinatorial_search() {
+    let ancestors = "div ".repeat(20);
+    let mut doc = Document::new();
+    doc.load_html(format!(
+        "<style>article > {ancestors}span {{color: #196b38}}          section > {ancestors}span {{color: red}}</style>         <article>{}<span>Matched</span>{}</article>",
+        "<div>".repeat(36), "</div>".repeat(36)
+    ));
+    let facts = PdfFacts::parse(&doc.output().expect("bounded selector matching"));
+    assert!(facts.rgb_present([25, 107, 56]));
+    assert!(!facts.rgb_present([255, 0, 0]));
+}
+
+#[test]
 fn tables_check_individual_spans_and_aggregate_columns_and_cells() {
     for span in [
         "colspan='999999'",
@@ -597,6 +728,34 @@ fn stylesheet_bases_and_imports_follow_document_cascade() {
 }
 
 #[test]
+fn memory_stylesheets_normalize_parent_imports_and_load_shared_rules_once() {
+    let mut resolver = MemoryResourceResolver::new();
+    for (name, value) in [
+        (
+            "styles/theme.css",
+            r#"@import "../shared/base.css"; @import "./override.css";"#,
+        ),
+        (
+            "styles/./override.css",
+            "@import '../shared/./base.css'; p {color: blue}",
+        ),
+        ("shared/base.css", "@import '../styles/theme.css'; p {color: red}"),
+    ] {
+        resolver.insert(name, value.as_bytes().to_vec());
+    }
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    // The cycle, diamond, and repeated link must not consume extra CSS rules.
+    doc.options_mut().limits.max_css_rules = 6;
+    doc.load_html("<link rel=stylesheet href=styles/theme.css><link rel=stylesheet href=./shared/base.css><p>Styled</p>");
+    let facts = PdfFacts::parse(&doc.output().expect("normalized stylesheet imports"));
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    assert!(facts.rgb_present([0, 0, 255]));
+    assert!(
+        matches!(doc.load_file("../shared/base.css"), Err(PdfError::ResourceDenied(ref msg)) if msg.contains("memory root"))
+    );
+}
+
+#[test]
 fn document_reuse_does_not_inherit_the_previous_file_base() {
     let mut resolver = MemoryResourceResolver::new();
     for (name, value) in [
@@ -680,6 +839,23 @@ fn font_directory_limits_and_unreadable_embedding_permissions() {
     }
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn truetype_fonts_without_os2_are_not_embedded() {
+    let mut doc = Document::new();
+    doc.register_font(FontRegistration::new(
+        "No Permissions",
+        common::font::font_without_os2(),
+    ));
+    doc.load_html("<p style='font-family: No Permissions'>No embedding</p>");
+    let facts = PdfFacts::parse(&doc.output().expect("PDF with fallback"));
+    assert!(!facts.embedded_font_with_unicode);
+    assert!(
+        doc.diagnostics()
+            .iter()
+            .any(|d| d.message.contains("missing OS/2"))
+    );
 }
 
 #[test]

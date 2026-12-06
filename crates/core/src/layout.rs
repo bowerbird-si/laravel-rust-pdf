@@ -1,11 +1,11 @@
 //! Paginated CSS 2.1 block, inline, list, table, image, SVG, link, and outline layout engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::css::{
     Color, ComputedStyle, Display, EffectivePageStyle, Length, ListStyleType, MarginBoxPosition,
-    MarginContentToken, PageBreak, Stylesheet, TextAlign, WhiteSpace,
+    MarginContentToken, PageBreak, SelectorWork, Stylesheet, TextAlign, WhiteSpace,
 };
 use crate::error::{Diagnostic, DiagnosticKind, PdfError, Result};
 use crate::fonts::{FontId, FontRegistry, char_to_winansi};
@@ -136,6 +136,10 @@ pub(crate) struct LayoutInputs<'a> {
     pub(crate) resolver: &'a dyn ResourceResolver,
 }
 
+// Allow repeated measurement passes, including per-cell and repeated-header sizing.
+const LINE_WORK_PER_DRAW_OP: usize = 8;
+const LINE_WORK_PER_PAGE: usize = 4096 * LINE_WORK_PER_DRAW_OP;
+
 /// Runs CSS cascade, asset loading, and paginated layout on a parsed HTML5 DOM.
 pub(crate) fn layout_document(
     inputs: LayoutInputs<'_>,
@@ -163,6 +167,13 @@ pub(crate) fn layout_document(
         cur_y: 0.0,
         page_has_content: false,
         pending_break_after: false,
+        selector_work: SelectorWork::new(),
+        layout_lines_left: inputs
+            .options
+            .limits
+            .max_draw_ops
+            .saturating_mul(LINE_WORK_PER_DRAW_OP)
+            .min(inputs.options.limits.max_pages.saturating_mul(LINE_WORK_PER_PAGE)),
         draw_ops: 0,
         draw_text_bytes: 0,
     };
@@ -172,9 +183,7 @@ pub(crate) fn layout_document(
     let root_style = ComputedStyle::root_default(&inputs.options.default_font);
     let body_id = inputs.dom.body_or_root();
     let body_style = if inputs.dom.tag_name(body_id) == Some("body") {
-        inputs
-            .stylesheet
-            .compute_style(inputs.dom, body_id, &root_style, inputs.options.dpi, 12.0)
+        engine.compute_style(body_id, &root_style)?
     } else {
         root_style.clone()
     };
@@ -277,11 +286,24 @@ struct LayoutEngine<'a> {
     cur_y: f64,
     page_has_content: bool,
     pending_break_after: bool,
+    selector_work: SelectorWork,
+    layout_lines_left: usize,
     draw_ops: usize,
     draw_text_bytes: usize,
 }
 
 impl LayoutEngine<'_> {
+    fn compute_style(&self, node: NodeId, parent: &ComputedStyle) -> Result<ComputedStyle> {
+        self.stylesheet.compute_style(
+            self.dom,
+            node,
+            parent,
+            self.options.dpi,
+            12.0,
+            &self.selector_work,
+        )
+    }
+
     fn into_parts(self) -> LaidOutParts {
         LaidOutParts {
             pages: self.pages,
@@ -451,13 +473,7 @@ impl LayoutEngine<'_> {
                     }
                 }
                 NodeKind::Element { tag, .. } => {
-                    let style = self.stylesheet.compute_style(
-                        self.dom,
-                        child_id,
-                        parent_style,
-                        self.options.dpi,
-                        12.0,
-                    );
+                    let style = self.compute_style(child_id, parent_style)?;
                     if style.display == Display::None {
                         continue;
                     }
@@ -507,7 +523,7 @@ impl LayoutEngine<'_> {
 
         // If break-inside: avoid, estimate block height and move to next page if it fits there
         if style.page_break_inside == PageBreak::Avoid && self.page_has_content {
-            let needed = self.estimate_block_height(node_id, style, avail_w);
+            let needed = self.estimate_block_height(node_id, style, avail_w)?;
             let remaining = self.remaining_height();
             let fresh = self.fresh_page_content_height();
             if needed > remaining + 0.5 && needed <= fresh + 0.5 {
@@ -716,9 +732,7 @@ impl LayoutEngine<'_> {
                     }
                 }
                 NodeKind::Element { tag, .. } => {
-                    let child_style =
-                        self.stylesheet
-                            .compute_style(self.dom, child_id, style, self.options.dpi, 12.0);
+                    let child_style = self.compute_style(child_id, style)?;
                     if child_style.display == Display::None {
                         continue;
                     }
@@ -780,9 +794,7 @@ impl LayoutEngine<'_> {
                     }
                 }
                 NodeKind::Element { tag: ctag, .. } => {
-                    let cstyle =
-                        self.stylesheet
-                            .compute_style(self.dom, child_id, style, self.options.dpi, 12.0);
+                    let cstyle = self.compute_style(child_id, style)?;
                     if cstyle.display == Display::None {
                         continue;
                     }
@@ -1069,102 +1081,109 @@ impl LayoutEngine<'_> {
         avail_w: f64,
     ) -> Result<()> {
         let taken = std::mem::take(items);
-        let lines = self.wrap_inline_items(&taken, avail_w);
-        for line in lines {
-            if line.items.is_empty() && !line.explicit_break {
-                continue;
-            }
-            let line_h = line.height.max(1.0);
-            if self.cur_y + line_h > self.page_content_bottom() + 0.5 && self.page_has_content {
-                self.new_page()?;
-            }
+        self.wrap_inline_items(&taken, avail_w, |engine, line| {
+            engine.paint_inline_line(line, block_style, x, avail_w)
+        })
+    }
 
-            let offset_x = match block_style.text_align {
-                TextAlign::Center => ((avail_w - line.width) / 2.0).max(0.0),
-                TextAlign::Right => (avail_w - line.width).max(0.0),
-                TextAlign::Left | TextAlign::Justify => 0.0,
-            };
+    fn paint_inline_line(
+        &mut self,
+        line: WrappedLine,
+        block_style: &ComputedStyle,
+        x: f64,
+        avail_w: f64,
+    ) -> Result<()> {
+        let line_h = line.height.max(1.0);
+        if self.cur_y + line_h > self.page_content_bottom() + 0.5 && self.page_has_content {
+            self.new_page()?;
+        }
 
-            let mut pen_x = x + offset_x;
-            let line_top = self.cur_y;
-            let baseline_y = line_top + line.ascent;
+        let offset_x = match block_style.text_align {
+            TextAlign::Center => ((avail_w - line.width) / 2.0).max(0.0),
+            TextAlign::Right => (avail_w - line.width).max(0.0),
+            TextAlign::Left | TextAlign::Justify => 0.0,
+        };
 
-            for placed in line.items {
-                match placed {
-                    PlacedInline::Text {
-                        text,
+        let mut pen_x = x + offset_x;
+        let line_top = self.cur_y;
+        let baseline_y = line_top + line.ascent;
+
+        for placed in line.items {
+            match placed {
+                PlacedInline::Text {
+                    text,
+                    font,
+                    font_size,
+                    color,
+                    background,
+                    underline,
+                    line_through,
+                    width,
+                    link,
+                } => {
+                    if background.is_visible() {
+                        self.push_op(PaintOp::Rect(RectOp {
+                            x: pen_x,
+                            y: line_top,
+                            w: width,
+                            h: line_h,
+                            color: background,
+                        }))?;
+                    }
+                    self.push_op(PaintOp::Text(TextOp {
+                        x: pen_x,
+                        baseline_y,
                         font,
                         font_size,
                         color,
-                        background,
+                        text,
+                        width,
                         underline,
                         line_through,
-                        width,
-                        link,
-                    } => {
-                        if background.is_visible() {
-                            self.push_op(PaintOp::Rect(RectOp {
-                                x: pen_x,
-                                y: line_top,
-                                w: width,
-                                h: line_h,
-                                color: background,
-                            }))?;
-                        }
-                        self.push_op(PaintOp::Text(TextOp {
-                            x: pen_x,
-                            baseline_y,
-                            font,
-                            font_size,
-                            color,
-                            text,
-                            width,
-                            underline,
-                            line_through,
-                        }))?;
-                        if let Some(href) = link {
-                            self.emit_link_rect(pen_x, line_top, width, line_h, &href)?;
-                        }
-                        pen_x += width;
+                    }))?;
+                    if let Some(href) = link {
+                        self.emit_link_rect(pen_x, line_top, width, line_h, &href)?;
                     }
-                    PlacedInline::Image {
+                    pen_x += width;
+                }
+                PlacedInline::Image {
+                    image_index,
+                    w,
+                    h,
+                    link,
+                } => {
+                    let img_y = line_top + (line_h - h).max(0.0);
+                    self.push_op(PaintOp::Image(ImageOp {
                         image_index,
+                        x: pen_x,
+                        y: img_y,
                         w,
                         h,
-                        link,
-                    } => {
-                        let img_y = line_top + (line_h - h).max(0.0);
-                        self.push_op(PaintOp::Image(ImageOp {
-                            image_index,
-                            x: pen_x,
-                            y: img_y,
-                            w,
-                            h,
-                        }))?;
-                        if let Some(href) = link {
-                            self.emit_link_rect(pen_x, img_y, w, h, &href)?;
-                        }
-                        pen_x += w;
+                    }))?;
+                    if let Some(href) = link {
+                        self.emit_link_rect(pen_x, img_y, w, h, &href)?;
                     }
-                    PlacedInline::Svg { svg, w, h, link } => {
-                        let svg_y = line_top + (line_h - h).max(0.0);
-                        self.push_op(PaintOp::Svg(SvgOp {
-                            svg,
-                            x: pen_x,
-                            y: svg_y,
-                            w,
-                            h,
-                        }))?;
-                        if let Some(href) = link {
-                            self.emit_link_rect(pen_x, svg_y, w, h, &href)?;
-                        }
-                        pen_x += w;
+                    pen_x += w;
+                }
+                PlacedInline::Svg { svg, w, h, link } => {
+                    let svg_y = line_top + (line_h - h).max(0.0);
+                    self.push_op(PaintOp::Svg(SvgOp {
+                        svg,
+                        x: pen_x,
+                        y: svg_y,
+                        w,
+                        h,
+                    }))?;
+                    if let Some(href) = link {
+                        self.emit_link_rect(pen_x, svg_y, w, h, &href)?;
                     }
+                    pen_x += w;
                 }
             }
-
-            self.cur_y += line_h;
         }
+
+        self.cur_y += line_h;
+        self.page_has_content = true;
         Ok(())
     }
 
@@ -1192,8 +1211,19 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
-    fn wrap_inline_items(&mut self, items: &[InlineItem], max_w: f64) -> Vec<WrappedLine> {
-        let mut lines: Vec<WrappedLine> = Vec::new();
+    fn wrap_inline_items(
+        &mut self,
+        items: &[InlineItem],
+        max_w: f64,
+        mut emit: impl FnMut(&mut Self, WrappedLine) -> Result<()>,
+    ) -> Result<()> {
+        let mut emit_line = |engine: &mut Self, line| {
+            engine.layout_lines_left = engine
+                .layout_lines_left
+                .checked_sub(1)
+                .ok_or_else(|| PdfError::LimitExceeded("layout line work exceeded limit".to_owned()))?;
+            emit(engine, line)
+        };
         let mut cur = WrappedLine::empty();
         let mut prev_ended_space = true;
 
@@ -1203,7 +1233,7 @@ impl LayoutEngine<'_> {
                     cur.height = cur.height.max(*line_height);
                     cur.ascent = cur.ascent.max(*line_height * 0.78);
                     cur.explicit_break = true;
-                    lines.push(cur);
+                    emit_line(self, cur)?;
                     cur = WrappedLine::empty();
                     prev_ended_space = true;
                 }
@@ -1214,7 +1244,7 @@ impl LayoutEngine<'_> {
                     link,
                 } => {
                     if cur.width > 0.0 && cur.width + *w > max_w + 0.5 {
-                        lines.push(cur);
+                        emit_line(self, cur)?;
                         cur = WrappedLine::empty();
                     }
                     cur.width += *w;
@@ -1230,7 +1260,7 @@ impl LayoutEngine<'_> {
                 }
                 InlineItem::Svg { svg, w, h, link } => {
                     if cur.width > 0.0 && cur.width + *w > max_w + 0.5 {
-                        lines.push(cur);
+                        emit_line(self, cur)?;
                         cur = WrappedLine::empty();
                     }
                     cur.width += *w;
@@ -1260,13 +1290,12 @@ impl LayoutEngine<'_> {
                         + ((*line_height - *font_size).max(0.0) / 2.0);
                     match white_space {
                         WhiteSpace::Pre | WhiteSpace::PreWrap => {
-                            let pre_lines: Vec<&str> = text.split('\n').collect();
-                            for (idx, part) in pre_lines.iter().enumerate() {
+                            for (idx, part) in text.split('\n').enumerate() {
                                 if idx > 0 {
                                     cur.height = cur.height.max(*line_height);
                                     cur.ascent = cur.ascent.max(ascent);
                                     cur.explicit_break = true;
-                                    lines.push(cur);
+                                    emit_line(self, cur)?;
                                     cur = WrappedLine::empty();
                                 }
                                 let clean = part.trim_end_matches('\r');
@@ -1293,22 +1322,19 @@ impl LayoutEngine<'_> {
                             prev_ended_space = text.ends_with('\n') || text.ends_with(' ');
                         }
                         WhiteSpace::Normal | WhiteSpace::NoWrap => {
-                            let tokens = tokenize_normal_ws(text, prev_ended_space);
-                            if let Some(last) = tokens.last() {
-                                prev_ended_space = last == " ";
-                            }
-                            for tok in tokens {
+                            for tok in tokenize_normal_ws(text, prev_ended_space) {
+                                prev_ended_space = tok == " ";
                                 if tok == " " && cur.items.is_empty() {
                                     continue;
                                 }
-                                let w = self.fonts.measure_text(*font, *font_size, &tok, self.diagnostics);
+                                let w = self.fonts.measure_text(*font, *font_size, tok, self.diagnostics);
                                 if *white_space == WhiteSpace::Normal
                                     && tok != " "
                                     && !cur.items.is_empty()
                                     && cur.width + w > max_w + 0.5
                                 {
                                     trim_trailing_space(&mut cur);
-                                    lines.push(cur);
+                                    emit_line(self, cur)?;
                                     cur = WrappedLine::empty();
                                 }
                                 // Merge adjacent text runs with identical style on the same line
@@ -1331,7 +1357,7 @@ impl LayoutEngine<'_> {
                                     && *plt == *line_through
                                     && *pl == *link
                                 {
-                                    prev_text.push_str(&tok);
+                                    prev_text.push_str(tok);
                                     *pw += w;
                                     true
                                 } else {
@@ -1340,7 +1366,7 @@ impl LayoutEngine<'_> {
 
                                 if !merged {
                                     cur.items.push(PlacedInline::Text {
-                                        text: tok,
+                                        text: tok.to_owned(),
                                         font: *font,
                                         font_size: *font_size,
                                         color: *color,
@@ -1364,21 +1390,30 @@ impl LayoutEngine<'_> {
         if !cur.items.is_empty() || cur.explicit_break {
             trim_trailing_space(&mut cur);
             if !cur.items.is_empty() || cur.explicit_break {
-                lines.push(cur);
+                emit_line(self, cur)?;
             }
         }
-        lines
+        Ok(())
     }
 
-    fn estimate_block_height(&mut self, node_id: NodeId, style: &ComputedStyle, avail_w: f64) -> f64 {
+    fn measure_inline_items(&mut self, items: &[InlineItem], width: f64) -> Result<f64> {
+        let mut height = 0.0;
+        self.wrap_inline_items(items, width, |_, line| {
+            height += line.height;
+            Ok(())
+        })?;
+        Ok(height)
+    }
+
+    fn estimate_block_height(&mut self, node_id: NodeId, style: &ComputedStyle, avail_w: f64) -> Result<f64> {
         if let Length::Pt(h) = style.height {
-            return h
+            return Ok(h
                 + style.margin.top
                 + style.margin.bottom
                 + style.padding.top
                 + style.padding.bottom
                 + style.border_top.width
-                + style.border_bottom.width;
+                + style.border_bottom.width);
         }
         let inner_w = (resolve_width(
             style.width,
@@ -1402,31 +1437,27 @@ impl LayoutEngine<'_> {
                     self.push_text_inline(t, style, None, &mut inline_buf);
                 }
                 NodeKind::Element { .. } => {
-                    let cstyle =
-                        self.stylesheet
-                            .compute_style(self.dom, child_id, style, self.options.dpi, 12.0);
+                    let cstyle = self.compute_style(child_id, style)?;
                     if cstyle.display == Display::None {
                         continue;
                     }
                     if is_block_level(cstyle.display) {
                         if !inline_buf.is_empty() {
-                            let lines = self.wrap_inline_items(&inline_buf, inner_w);
-                            h += lines.iter().map(|l| l.height).sum::<f64>();
+                            h += self.measure_inline_items(&inline_buf, inner_w)?;
                             inline_buf.clear();
                         }
-                        h += self.estimate_block_height(child_id, &cstyle, inner_w);
+                        h += self.estimate_block_height(child_id, &cstyle, inner_w)?;
                     } else {
-                        let _ = self.collect_inline_element(child_id, &cstyle, None, &mut inline_buf);
+                        self.collect_inline_element(child_id, &cstyle, None, &mut inline_buf)?;
                     }
                 }
                 _ => {}
             }
         }
         if !inline_buf.is_empty() {
-            let lines = self.wrap_inline_items(&inline_buf, inner_w);
-            h += lines.iter().map(|l| l.height).sum::<f64>();
+            h += self.measure_inline_items(&inline_buf, inner_w)?;
         }
-        h
+        Ok(h)
     }
 
     fn layout_table(
@@ -1445,9 +1476,7 @@ impl LayoutEngine<'_> {
             let Some(tag) = self.dom.tag_name(child_id) else {
                 continue;
             };
-            let cstyle =
-                self.stylesheet
-                    .compute_style(self.dom, child_id, table_style, self.options.dpi, 12.0);
+            let cstyle = self.compute_style(child_id, table_style)?;
             if cstyle.display == Display::None {
                 continue;
             }
@@ -1455,13 +1484,7 @@ impl LayoutEngine<'_> {
                 "colgroup" => {
                     for &col_id in &self.dom.node(child_id).children {
                         if self.dom.tag_name(col_id) == Some("col") {
-                            let col_style = self.stylesheet.compute_style(
-                                self.dom,
-                                col_id,
-                                &cstyle,
-                                self.options.dpi,
-                                12.0,
-                            );
+                            let col_style = self.compute_style(col_id, &cstyle)?;
                             let span = table_span(self.dom, col_id, "span")?;
                             let cols = table_add(col_specs.len(), span, MAX_TABLE_COLUMNS)?;
                             col_specs.resize(cols, col_style.width);
@@ -1473,30 +1496,9 @@ impl LayoutEngine<'_> {
                     let cols = table_add(col_specs.len(), span, MAX_TABLE_COLUMNS)?;
                     col_specs.resize(cols, cstyle.width);
                 }
-                "thead" => collect_rows(
-                    self.dom,
-                    self.stylesheet,
-                    child_id,
-                    &cstyle,
-                    self.options.dpi,
-                    &mut header_rows,
-                ),
-                "tbody" => collect_rows(
-                    self.dom,
-                    self.stylesheet,
-                    child_id,
-                    &cstyle,
-                    self.options.dpi,
-                    &mut body_rows,
-                ),
-                "tfoot" => collect_rows(
-                    self.dom,
-                    self.stylesheet,
-                    child_id,
-                    &cstyle,
-                    self.options.dpi,
-                    &mut footer_rows,
-                ),
+                "thead" => self.collect_rows(child_id, &cstyle, &mut header_rows)?,
+                "tbody" => self.collect_rows(child_id, &cstyle, &mut body_rows)?,
+                "tfoot" => self.collect_rows(child_id, &cstyle, &mut footer_rows)?,
                 "tr" => body_rows.push((child_id, cstyle)),
                 _ => {}
             }
@@ -1524,12 +1526,11 @@ impl LayoutEngine<'_> {
         let col_widths = compute_column_widths(&col_specs, num_cols, table_w);
 
         // Pre-measure header height for repeat checks
-        let header_total_h: f64 = header_rows
-            .iter()
-            .map(|(rid, rstyle)| {
-                self.measure_table_row(*rid, rstyle, &col_widths, table_style.border_collapse)
-            })
-            .sum();
+        let mut header_total_h = 0.0;
+        for (rid, rstyle) in &header_rows {
+            header_total_h +=
+                self.measure_table_row(*rid, rstyle, &col_widths, table_style.border_collapse)?;
+        }
 
         // Render initial header rows
         if !header_rows.is_empty() {
@@ -1543,7 +1544,7 @@ impl LayoutEngine<'_> {
 
         // Render body rows, repeating thead on each continuation page when room permits
         for (rid, rstyle) in &body_rows {
-            let row_h = self.measure_table_row(*rid, rstyle, &col_widths, table_style.border_collapse);
+            let row_h = self.measure_table_row(*rid, rstyle, &col_widths, table_style.border_collapse)?;
             if self.cur_y + row_h > self.page_content_bottom() + 0.5 && self.page_has_content {
                 self.new_page()?;
                 let fresh_h = self.fresh_page_content_height();
@@ -1564,7 +1565,7 @@ impl LayoutEngine<'_> {
 
         // Render footer rows
         for (rid, rstyle) in &footer_rows {
-            let row_h = self.measure_table_row(*rid, rstyle, &col_widths, table_style.border_collapse);
+            let row_h = self.measure_table_row(*rid, rstyle, &col_widths, table_style.border_collapse)?;
             if self.cur_y + row_h > self.page_content_bottom() + 0.5 && self.page_has_content {
                 self.new_page()?;
             }
@@ -1574,13 +1575,30 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
+    fn collect_rows(
+        &self,
+        section_id: NodeId,
+        section_style: &ComputedStyle,
+        out: &mut Vec<(NodeId, ComputedStyle)>,
+    ) -> Result<()> {
+        for &child_id in &self.dom.node(section_id).children {
+            if self.dom.tag_name(child_id) == Some("tr") {
+                let style = self.compute_style(child_id, section_style)?;
+                if style.display != Display::None {
+                    out.push((child_id, style));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn measure_table_row(
         &mut self,
         row_id: NodeId,
         row_style: &ComputedStyle,
         col_widths: &[f64],
         border_collapse: bool,
-    ) -> f64 {
+    ) -> Result<f64> {
         let mut max_h = match row_style.height {
             Length::Pt(h) => h,
             _ => 0.0,
@@ -1594,9 +1612,7 @@ impl LayoutEngine<'_> {
             if tag != "td" && tag != "th" {
                 continue;
             }
-            let cstyle = self
-                .stylesheet
-                .compute_style(self.dom, cell_id, row_style, self.options.dpi, 12.0);
+            let cstyle = self.compute_style(cell_id, row_style)?;
             let colspan = self
                 .dom
                 .attr(cell_id, "colspan")
@@ -1618,7 +1634,7 @@ impl LayoutEngine<'_> {
             };
             let border_h = cstyle.border_left.width + cstyle.border_right.width;
             let inner_w = (cell_w - cstyle.padding.left - cstyle.padding.right - border_h).max(1.0);
-            let content_h = self.measure_cell_content(cell_id, &cstyle, inner_w);
+            let content_h = self.measure_cell_content(cell_id, &cstyle, inner_w)?;
             let explicit_h = match cstyle.height {
                 Length::Pt(h) => h,
                 _ => 0.0,
@@ -1627,10 +1643,15 @@ impl LayoutEngine<'_> {
                 content_h.max(explicit_h) + cstyle.padding.top + cstyle.padding.bottom + border_v;
             max_h = max_h.max(cell_total);
         }
-        max_h.max(12.0)
+        Ok(max_h.max(12.0))
     }
 
-    fn measure_cell_content(&mut self, cell_id: NodeId, cell_style: &ComputedStyle, inner_w: f64) -> f64 {
+    fn measure_cell_content(
+        &mut self,
+        cell_id: NodeId,
+        cell_style: &ComputedStyle,
+        inner_w: f64,
+    ) -> Result<f64> {
         let mut inline_buf = Vec::new();
         let mut total_h = 0.0;
         let children = self.dom.node(cell_id).children.clone();
@@ -1640,31 +1661,27 @@ impl LayoutEngine<'_> {
                     self.push_text_inline(t, cell_style, None, &mut inline_buf);
                 }
                 NodeKind::Element { .. } => {
-                    let s =
-                        self.stylesheet
-                            .compute_style(self.dom, child_id, cell_style, self.options.dpi, 12.0);
+                    let s = self.compute_style(child_id, cell_style)?;
                     if s.display == Display::None {
                         continue;
                     }
                     if is_block_level(s.display) {
                         if !inline_buf.is_empty() {
-                            let lines = self.wrap_inline_items(&inline_buf, inner_w);
-                            total_h += lines.iter().map(|l| l.height).sum::<f64>();
+                            total_h += self.measure_inline_items(&inline_buf, inner_w)?;
                             inline_buf.clear();
                         }
-                        total_h += self.estimate_block_height(child_id, &s, inner_w);
+                        total_h += self.estimate_block_height(child_id, &s, inner_w)?;
                     } else {
-                        let _ = self.collect_inline_element(child_id, &s, None, &mut inline_buf);
+                        self.collect_inline_element(child_id, &s, None, &mut inline_buf)?;
                     }
                 }
                 _ => {}
             }
         }
         if !inline_buf.is_empty() {
-            let lines = self.wrap_inline_items(&inline_buf, inner_w);
-            total_h += lines.iter().map(|l| l.height).sum::<f64>();
+            total_h += self.measure_inline_items(&inline_buf, inner_w)?;
         }
-        total_h
+        Ok(total_h)
     }
 
     fn render_table_row(
@@ -1675,7 +1692,7 @@ impl LayoutEngine<'_> {
         col_widths: &[f64],
         border_collapse: bool,
     ) -> Result<()> {
-        let row_h = self.measure_table_row(row_id, row_style, col_widths, border_collapse);
+        let row_h = self.measure_table_row(row_id, row_style, col_widths, border_collapse)?;
         let row_y = self.cur_y;
         let row_page = self.cur_page;
         let mut cell_x = table_x;
@@ -1689,9 +1706,7 @@ impl LayoutEngine<'_> {
             if tag != "td" && tag != "th" {
                 continue;
             }
-            let cstyle = self
-                .stylesheet
-                .compute_style(self.dom, cell_id, row_style, self.options.dpi, 12.0);
+            let cstyle = self.compute_style(cell_id, row_style)?;
             let colspan = self
                 .dom
                 .attr(cell_id, "colspan")
@@ -1948,24 +1963,6 @@ fn resolve_replaced_size(
     }
 }
 
-fn collect_rows(
-    dom: &DomTree,
-    stylesheet: &Stylesheet,
-    section_id: NodeId,
-    section_style: &ComputedStyle,
-    dpi: f64,
-    out: &mut Vec<(NodeId, ComputedStyle)>,
-) {
-    for &child_id in &dom.node(section_id).children {
-        if dom.tag_name(child_id) == Some("tr") {
-            let rstyle = stylesheet.compute_style(dom, child_id, section_style, dpi, 12.0);
-            if rstyle.display != Display::None {
-                out.push((child_id, rstyle));
-            }
-        }
-    }
-}
-
 const MAX_TABLE_SPAN: usize = 128;
 const MAX_TABLE_COLUMNS: usize = 1024;
 const MAX_TABLE_CELLS: usize = 100_000;
@@ -2136,29 +2133,25 @@ fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn tokenize_normal_ws(text: &str, prev_ended_space: bool) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut in_ws = prev_ended_space;
-    let mut word = String::new();
-
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if !word.is_empty() {
-                tokens.push(std::mem::take(&mut word));
-            }
+fn tokenize_normal_ws(mut text: &str, mut in_ws: bool) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let trimmed = text.trim_start_matches(char::is_whitespace);
+        if trimmed.len() != text.len() {
+            text = trimmed;
             if !in_ws {
-                tokens.push(" ".to_owned());
                 in_ws = true;
+                return Some(" ");
             }
-        } else {
-            in_ws = false;
-            word.push(ch);
         }
-    }
-    if !word.is_empty() {
-        tokens.push(word);
-    }
-    tokens
+        if text.is_empty() {
+            return None;
+        }
+        let end = text.find(char::is_whitespace).unwrap_or(text.len());
+        let (word, rest) = text.split_at(end);
+        text = rest;
+        in_ws = false;
+        Some(word)
+    })
 }
 
 fn trim_trailing_space(line: &mut WrappedLine) {
@@ -2210,6 +2203,7 @@ pub(crate) fn load_author_stylesheets(
         budget,
         diagnostics,
         active: Vec::new(),
+        loaded: BTreeSet::new(),
     };
     for sheet in sheets {
         match sheet {
@@ -2226,6 +2220,7 @@ struct StylesheetLoader<'a> {
     budget: &'a mut ResourceBudget,
     diagnostics: &'a mut Vec<Diagnostic>,
     active: Vec<std::path::PathBuf>,
+    loaded: BTreeSet<std::path::PathBuf>,
 }
 
 impl StylesheetLoader<'_> {
@@ -2250,9 +2245,9 @@ impl StylesheetLoader<'_> {
         };
         self.budget.check_asset_size(res.bytes.len())?;
         let (source, sheet_base) = stylesheet_base(href, res.resolved_path.as_deref(), base);
-        // Only detect cycles on the active import chain. Repeated links and imports
-        // in separate branches are valid and each contributes to the cascade.
-        if self.active.contains(&source) {
+        // Cycles are skipped during parsing. A source contributes rules only once,
+        // at its first occurrence in document/import order.
+        if self.active.contains(&source) || self.loaded.contains(&source) {
             return Ok(());
         }
         if self.active.len() >= self.options.limits.max_css_depth.min(64) {
@@ -2270,9 +2265,10 @@ impl StylesheetLoader<'_> {
                 return Ok(());
             }
         };
-        self.active.push(source);
-        let result = self.parse(sheet, css, &sheet_base);
+        self.active.push(source.clone());
+        self.parse(sheet, css, &sheet_base)?;
         self.active.pop();
-        result
+        self.loaded.insert(source);
+        Ok(())
     }
 }

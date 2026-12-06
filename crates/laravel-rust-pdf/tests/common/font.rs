@@ -8,6 +8,14 @@ pub fn test_font() -> Vec<u8> {
 }
 
 pub fn font_with_os2(os2: Vec<u8>) -> Vec<u8> {
+    build_font(Some(os2))
+}
+
+pub fn font_without_os2() -> Vec<u8> {
+    build_font(None)
+}
+
+fn build_font(os2: Option<Vec<u8>>) -> Vec<u8> {
     let mut chars: Vec<u32> = (' '..='~').chain("£àéûČŁ—€".chars()).map(u32::from).collect();
     chars.sort_unstable();
     let glyph_count = chars.len() as u16 + 1; // glyph 0 = .notdef
@@ -80,8 +88,11 @@ pub fn font_with_os2(os2: Vec<u8>) -> Vec<u8> {
         .flat_map(|gid| (gid * triangle.len() as u32).to_be_bytes())
         .collect();
 
-    sfnt([
-        (*b"OS/2", os2),
+    let mut tables = Vec::new();
+    if let Some(os2) = os2 {
+        tables.push((*b"OS/2", os2));
+    }
+    tables.extend([
         (*b"cmap", cmap),
         (*b"glyf", glyf),
         (*b"head", head),
@@ -91,7 +102,8 @@ pub fn font_with_os2(os2: Vec<u8>) -> Vec<u8> {
         (*b"maxp", maxp),
         (*b"name", name),
         (*b"post", post),
-    ])
+    ]);
+    sfnt(tables)
 }
 
 fn set_u16(bytes: &mut [u8], offset: usize, value: u16) {
@@ -110,15 +122,16 @@ fn checksum(bytes: &[u8]) -> u32 {
         .fold(0u32, |sum, &word| sum.wrapping_add(u32::from_be_bytes(word)))
 }
 
-fn sfnt<const N: usize>(tables: [([u8; 4], Vec<u8>); N]) -> Vec<u8> {
-    let mut output = vec![0; 12 + N * 16];
-    let search_exponent = N.ilog2();
+fn sfnt(tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    let count = tables.len();
+    let mut output = vec![0; 12 + count * 16];
+    let search_exponent = count.ilog2();
     let search_range = (16 << search_exponent) as u16;
     set_u32(&mut output, 0, 0x0001_0000);
-    set_u16(&mut output, 4, N as u16);
+    set_u16(&mut output, 4, count as u16);
     set_u16(&mut output, 6, search_range);
     set_u16(&mut output, 8, search_exponent as u16);
-    set_u16(&mut output, 10, N as u16 * 16 - search_range);
+    set_u16(&mut output, 10, count as u16 * 16 - search_range);
 
     let mut head_offset = 0;
     for (index, (tag, mut table)) in tables.into_iter().enumerate() {

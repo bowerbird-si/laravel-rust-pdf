@@ -35,6 +35,7 @@ pub(crate) enum NodeKind {
 #[derive(Debug, Clone)]
 pub(crate) struct DomNode {
     pub(crate) parent: Option<NodeId>,
+    depth: usize,
     pub(crate) children: Vec<NodeId>,
     pub(crate) kind: NodeKind,
 }
@@ -154,27 +155,6 @@ impl DomTree {
         }
     }
 
-    /// Validates that DOM nesting depth does not exceed `max_depth`.
-    pub(crate) fn check_depth(&self, max_depth: usize) -> Result<()> {
-        let mut stack = vec![(self.root(), 0usize)];
-        while let Some((id, depth)) = stack.pop() {
-            if depth > max_depth {
-                return Err(PdfError::LimitExceeded(format!(
-                    "HTML element nesting depth exceeded limit of {max_depth}"
-                )));
-            }
-            for &child in &self.nodes[id].children {
-                let next_depth = if matches!(self.nodes[child].kind, NodeKind::Element { .. }) {
-                    depth + 1
-                } else {
-                    depth
-                };
-                stack.push((child, next_depth));
-            }
-        }
-        Ok(())
-    }
-
     /// Extracts `<title>` and `<meta>` metadata, `<style>` text, and `<link rel="stylesheet">` hrefs.
     pub(crate) fn extract_head_assets(&self) -> (DocumentInfo, Vec<AuthorSheet>) {
         let mut info = DocumentInfo::default();
@@ -289,9 +269,7 @@ pub(crate) fn parse_html(html: &str, limits: &ResourceLimits, convert_entities: 
         parser.tokenizer.sink.sink.check_failure()?;
         rest = tail;
     }
-    let tree = parser.finish()?;
-    tree.check_depth(limits.max_nesting_depth.min(256))?;
-    Ok(tree)
+    parser.finish()
 }
 
 const DISCARDED_NODE: NodeId = usize::MAX;
@@ -309,6 +287,7 @@ impl<'a> ArenaSink<'a> {
         Self {
             nodes: RefCell::new(vec![DomNode {
                 parent: None,
+                depth: 0,
                 children: Vec::new(),
                 kind: NodeKind::Document,
             }]),
@@ -354,10 +333,41 @@ impl<'a> ArenaSink<'a> {
         }
         nodes.push(DomNode {
             parent: None,
+            depth: 0,
             children: Vec::new(),
             kind,
         });
         id
+    }
+
+    // Most appends attach a new leaf. The adoption agency algorithm can also move
+    // subtrees, in which case every affected element (including templates) must fit.
+    fn attach(&self, nodes: &mut [DomNode], parent: NodeId, child: NodeId) {
+        nodes[child].parent = Some(parent);
+        let max_depth = self.limits.max_nesting_depth.min(256);
+        let mut current = Some((child, nodes[parent].depth));
+        let mut pending = Vec::new();
+        while let Some((id, parent_depth)) = current {
+            let node = &mut nodes[id];
+            let depth = parent_depth + usize::from(matches!(node.kind, NodeKind::Element { .. }));
+            if depth > max_depth {
+                self.failure
+                    .set(Some("HTML element nesting depth exceeded limit"));
+                return;
+            }
+            if depth != node.depth {
+                node.depth = depth;
+                pending.extend(node.children.iter().map(|&child| (child, depth)));
+                if let NodeKind::Element {
+                    template_contents: Some(fragment),
+                    ..
+                } = node.kind
+                {
+                    pending.push((fragment, depth));
+                }
+            }
+            current = pending.pop();
+        }
     }
 
     fn detach(&self, id: NodeId) {
@@ -450,7 +460,7 @@ impl TreeSink for ArenaSink<'_> {
             NodeOrText::AppendNode(id) => {
                 self.detach(id);
                 let mut nodes = self.nodes.borrow_mut();
-                nodes[id].parent = Some(*parent);
+                self.attach(&mut nodes, *parent, id);
                 nodes[*parent].children.push(id);
             }
             NodeOrText::AppendText(text) => {
@@ -470,6 +480,7 @@ impl TreeSink for ArenaSink<'_> {
                 }
                 nodes.push(DomNode {
                     parent: Some(*parent),
+                    depth: 0,
                     children: Vec::new(),
                     kind: NodeKind::Text(text.to_string()),
                 });
@@ -528,7 +539,7 @@ impl TreeSink for ArenaSink<'_> {
                 self.detach(id);
                 let mut nodes = self.nodes.borrow_mut();
                 if let Some(pos) = nodes[parent].children.iter().position(|&c| c == *sibling) {
-                    nodes[id].parent = Some(parent);
+                    self.attach(&mut nodes, parent, id);
                     nodes[parent].children.insert(pos, id);
                 }
             }
@@ -551,6 +562,7 @@ impl TreeSink for ArenaSink<'_> {
                     }
                     nodes.push(DomNode {
                         parent: Some(parent),
+                        depth: 0,
                         children: Vec::new(),
                         kind: NodeKind::Text(text.to_string()),
                     });
@@ -604,7 +616,10 @@ impl TreeSink for ArenaSink<'_> {
         };
         let mut nodes = self.nodes.borrow_mut();
         for child in children {
-            nodes[child].parent = Some(*new_parent);
+            self.attach(&mut nodes, *new_parent, child);
+            if self.failure.get().is_some() {
+                return;
+            }
             nodes[*new_parent].children.push(child);
         }
     }

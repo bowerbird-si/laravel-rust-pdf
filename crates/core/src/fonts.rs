@@ -224,24 +224,26 @@ impl FontRegistry {
             .iter()
             .filter(|record| record.tag() == Tag::new(b"OS/2"))
             .count();
-        let os2 = font.os2().ok();
-        let os2_valid = os2.as_ref().is_some_and(|table| {
-            table.version() <= 5
+        let os2 = font.os2().ok().filter(|table| {
+            os2_record_count == 1
+                && table.version() <= 5
                 && font
                     .table_data(Tag::new(b"OS/2"))
                     .is_some_and(|data| data.len() >= table.us_upper_optical_point_size_byte_range().end)
         });
-        if os2_record_count > 1 || (os2_record_count == 1 && !os2_valid) {
+        let Some(os2) = os2 else {
+            let reason = if os2_record_count == 0 {
+                "missing OS/2"
+            } else {
+                "unreadable OS/2"
+            };
             diagnostics.push(Diagnostic::new(
                 DiagnosticKind::Font,
-                format!("font {family:?} has an unreadable OS/2 table"),
+                format!("font {family:?} rejected: {reason} table"),
             ));
             return;
-        }
-        if os2.as_ref().is_some_and(|table| {
-            let fs_type = table.fs_type();
-            (fs_type & (0x0002 | 0x0200)) != 0
-        }) {
+        };
+        if (os2.fs_type() & (0x0002 | 0x0200)) != 0 {
             diagnostics.push(Diagnostic::new(
                 DiagnosticKind::Font,
                 format!("font {family:?} restricts embedding (OS/2 fsType)"),
@@ -268,7 +270,7 @@ impl FontRegistry {
         let units_per_em = head.as_ref().map_or(1000, |h| h.units_per_em());
         let ascender = hhea.as_ref().map_or(800, |h| h.ascender().to_i16());
         let descender = hhea.as_ref().map_or(-200, |h| h.descender().to_i16());
-        let cap_height = os2.as_ref().and_then(|o| o.s_cap_height()).unwrap_or(ascender);
+        let cap_height = os2.s_cap_height().unwrap_or(ascender);
         let bbox = head.as_ref().map_or([0, descender, 1000, ascender], |h| {
             [h.x_min(), h.y_min(), h.x_max(), h.y_max()]
         });
