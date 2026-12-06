@@ -1,0 +1,102 @@
+# The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
+# docs/index.md. Keep the claims in step with the README; every example here is checked against it.
+
+tagline = "Render HTML5 and CSS to PDF 1.7 in Laravel for Rust, with parity for barryvdh/laravel-dompdf."
+lead = "An independent pure-Rust MIT HTML5, CSS Paged Media, and SVG to PDF 1.7 engine matching barryvdh/laravel-dompdf v3.1.2 across 110 PHP fixtures. Render Laravel views, save to storage disks, return safe HTTP responses, or embed the framework-free core crate directly."
+install = "cargo add laravel-rust-pdf"
+
+[[feature]]
+title = "Pure-Rust MIT engine"
+text = "Parses HTML5, CSS 2.1, CSS Paged Media, PNG, JPEG, SVG, and TrueType fonts into ISO 32000-1 PDF 1.7 with `#![forbid(unsafe_code)]` and no PHP or browser subprocess."
+
+[[feature]]
+title = "Laravel views, disks, and responses"
+text = "Register `PdfServiceProvider`, render MiniJinja or `oxblade` views with `load_view`, save via Laravel storage disks, and return RFC 6266 / RFC 8187 `download` and `stream` responses."
+
+[[feature]]
+title = "Paged media, SVG, and bookmarks"
+text = "Supports ISO and North American paper sizes, custom `PaperRect` geometry, `@page` margin boxes with `counter(page)` and `counter(pages)`, inline `<svg>`, and opt-in heading outlines."
+
+[[feature]]
+title = "Fail-closed security and quotas"
+text = "Empty `chroot` denies local reads, handle-relative opens stop symlink escapes, the built-in resolver never fetches HTTP(S), and `ResourceLimits` bounds HTML, CSS, SVG, images, pages, and PDF size."
+
+[[feature]]
+title = "Framework-free core crate"
+text = "Use `laravel-rust-pdf-core` directly for `Document`, `EngineOptions`, custom `ResourceResolver` implementations, and `validate_remote_url_with_addresses` without pulling in Laravel."
+
+[[example]]
+title = "HTML to PDF with page numbers"
+text = "Render a multi-page A4 invoice with `@page` margin counters and document metadata."
+lang = "rust"
+code = """
+use laravel_rust_pdf::{Orientation, OutputOptions, Pdf};
+
+let html = r#"
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 56pt 42pt;
+    @bottom-center { content: "Page " counter(page) " of " counter(pages); font-size: 9pt; }
+  }
+</style>
+<h1>Invoice 2026-0042</h1>
+<p>Total due: &euro;1,250.00</p>
+<div style="page-break-before: always"><h2>Payment Terms</h2><p>Net 30 days.</p></div>
+"#;
+
+let mut pdf = Pdf::load_html(html);
+pdf.set_paper("a4", Orientation::Portrait)
+    .add_info("Title", "Invoice 2026-0042")?;
+
+let rendered = pdf.render_output(OutputOptions::default())?;
+assert_eq!(rendered.page_count, 2);
+assert!(rendered.bytes.starts_with(b"%PDF-1.7"));
+"""
+
+[[example]]
+title = "Laravel view to download or storage disk"
+text = "Build an independent document per request from `PdfFactory::from_app()`, return an attachment response, or persist to a configured storage disk."
+lang = "rust"
+code = """
+use laravel::view::ViewData;
+use laravel_rust_pdf::PdfFactory;
+
+let mut data = ViewData::new();
+data.insert("name", "2026-0042");
+let mut defaults = ViewData::new();
+defaults.insert("suffix", "final");
+
+let factory = PdfFactory::from_app();
+let mut pdf = factory.load_view_with_merge("billing::report", data, defaults)?;
+
+// Attachment download with RFC 8187 UTF-8 filename and Content-Length.
+let response = pdf.download(Some("Résumé 2026.pdf"))?;
+
+// Or persist to an explicit or configured Laravel storage disk.
+pdf.save_async("invoices/2026-0042.pdf", Some("public")).await?;
+"""
+
+[[example]]
+title = "Confined local assets and strict limits"
+text = "Scope local file reads to an explicit `chroot`, escalate missing-asset diagnostics to errors, and cap page count with `ResourceLimits`."
+lang = "rust"
+code = """
+use std::path::PathBuf;
+use laravel_rust_pdf::{Pdf, PdfConfig, PdfError, PdfFactory};
+
+let mut cfg = PdfConfig::default();
+cfg.chroot = vec![PathBuf::from("/srv/app/public")];
+
+let factory = PdfFactory::new(cfg);
+let mut pdf = factory.load_html("<p>Bounded report</p>");
+pdf.set_warnings(true);
+pdf.options_mut().limits.max_pages = 50;
+
+match pdf.output() {
+    Ok(bytes) => assert!(bytes.starts_with(b"%PDF-1.7")),
+    Err(PdfError::LimitExceeded(reason)) => eprintln!("quota hit: {reason}"),
+    Err(PdfError::Warnings(list)) => eprintln!("{} warning(s)", list.len()),
+    Err(err) => return Err(err),
+}
+"""
