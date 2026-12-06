@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::css::Stylesheet;
 use crate::error::{Diagnostic, PdfError, Result};
-use crate::fonts::FontRegistry;
+use crate::fonts::{FontDirectoryCache, FontRegistry};
 use crate::html::{decode_html_bytes, parse_html};
-use crate::layout::{LaidOutDocument, LayoutInputs, layout_document, load_external_stylesheets};
+use crate::layout::{LaidOutDocument, LayoutInputs, layout_document, load_author_stylesheets};
 use crate::options::{
     BaseContext, DocumentInfo, EngineOptions, FontRegistration, HttpContext, OptionValue, OutputOptions,
 };
@@ -39,6 +38,8 @@ pub struct Document {
     options: EngineOptions,
     app_default_options: EngineOptions,
     base: BaseContext,
+    explicit_base_path: Option<String>,
+    font_directory_cache: FontDirectoryCache,
     explicit_paper: Option<(PaperSize, Orientation)>,
     info: DocumentInfo,
     resolver: Arc<dyn ResourceResolver>,
@@ -92,6 +93,8 @@ impl Document {
             app_default_options: options.clone(),
             options,
             base: BaseContext::default(),
+            explicit_base_path: None,
+            font_directory_cache: FontDirectoryCache::default(),
             explicit_paper: None,
             info: DocumentInfo::default(),
             resolver: Arc::new(LocalResourceResolver),
@@ -118,6 +121,7 @@ impl Document {
 
     /// Loads UTF-8 HTML text (`Pdf::loadHTML` in PHP), replacing any previous source.
     pub fn load_html(&mut self, html: impl Into<String>) -> &mut Self {
+        self.base.path.clone_from(&self.explicit_base_path);
         self.source_html = Some(html.into());
         self.invalidate();
         self
@@ -138,7 +142,9 @@ impl Document {
     /// its parent directory becomes the default base path for relative references unless an
     /// explicit base path is already configured.
     pub fn load_file(&mut self, reference: &str) -> Result<&mut Self> {
-        let res = self.resolver.resolve(reference, &self.base, &self.options)?;
+        let mut explicit_base = self.base.clone();
+        explicit_base.path.clone_from(&self.explicit_base_path);
+        let res = self.resolver.resolve(reference, &explicit_base, &self.options)?;
         if res.bytes.len() > self.options.limits.max_html_bytes {
             return Err(PdfError::LimitExceeded(format!(
                 "HTML file size ({} bytes) exceeds limit of {} bytes",
@@ -149,14 +155,13 @@ impl Document {
         let html = String::from_utf8(res.bytes)
             .map_err(|e| PdfError::UnsupportedEncoding(format!("HTML file is not UTF-8: {e}")))?;
 
+        self.load_html(html);
         if self.base.path.is_none()
             && let Some(ref resolved_path) = res.resolved_path
             && let Some(parent) = resolved_path.parent()
         {
             self.base.path = Some(parent.to_string_lossy().into_owned());
         }
-
-        self.load_html(html);
         Ok(self)
     }
 
@@ -216,7 +221,8 @@ impl Document {
 
     /// Sets the base path used to resolve relative references (`setBasePath` in PHP).
     pub fn set_base_path(&mut self, path: impl Into<String>) -> &mut Self {
-        self.base.path = Some(path.into());
+        self.explicit_base_path = Some(path.into());
+        self.base.path.clone_from(&self.explicit_base_path);
         self.invalidate();
         self
     }
@@ -375,28 +381,14 @@ impl Document {
             return Err(PdfError::NoSourceLoaded);
         };
 
-        let dom = parse_html(
-            html,
-            self.options.limits.max_html_bytes,
-            self.options.limits.max_nesting_depth,
-            self.options.convert_entities,
-        )?;
-
-        let (html_meta, inline_styles, linked_styles) = dom.extract_head_assets();
+        let dom = parse_html(html, &self.options.limits, self.options.convert_entities)?;
+        let (html_meta, sheets) = dom.extract_head_assets();
         let mut eff_info = self.info.clone();
         eff_info.apply_html_metadata(&html_meta);
-
-        let mut stylesheet = Stylesheet::default();
-        for css in &inline_styles {
-            stylesheet.parse_into(css, self.options.default_media_type, self.options.dpi);
-        }
-
         let mut budget = ResourceBudget::new(self.options.limits.clone());
         let mut diagnostics = Vec::new();
-
-        load_external_stylesheets(
-            &linked_styles,
-            &mut stylesheet,
+        let stylesheet = load_author_stylesheets(
+            &sheets,
             &self.base,
             &self.options,
             self.resolver.as_ref(),
@@ -409,12 +401,11 @@ impl Document {
         for reg in &self.options.registered_fonts {
             fonts.register_face(reg, &mut diagnostics);
         }
-        for dir in &self.options.font_dirs {
-            fonts.scan_font_dir(dir, &mut diagnostics);
-        }
+        self.font_directory_cache
+            .register_fonts(&self.options, &mut fonts, &mut diagnostics)?;
         for ff in &stylesheet.font_faces {
             budget.charge_request()?;
-            match self.resolver.resolve(&ff.src_url, &self.base, &self.options) {
+            match self.resolver.resolve(&ff.src_url, &ff.base, &self.options) {
                 Ok(res) => {
                     budget.check_asset_size(res.bytes.len())?;
                     fonts.register_raw(&ff.family, ff.bold, ff.italic, res.bytes, &mut diagnostics);
@@ -477,7 +468,13 @@ impl Document {
 
         let info = self.effective_info.as_ref().unwrap_or(&self.info).clone();
         let laid_out = self.laid_out.as_mut().ok_or(PdfError::NoSourceLoaded)?;
-        let bytes = write_pdf(laid_out, &info, self.options.enable_outline, output_options)?;
+        let bytes = write_pdf(
+            laid_out,
+            &info,
+            self.options.enable_outline,
+            output_options,
+            self.options.limits.max_output_bytes,
+        )?;
         self.last_diagnostics = laid_out.diagnostics.clone();
 
         if self.options.show_warnings && !self.last_diagnostics.is_empty() {
@@ -506,5 +503,40 @@ impl Document {
         self.effective_info = None;
         self.last_diagnostics.clear();
         self.cached_output = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::PaintOp;
+    use crate::resource::MemoryResourceResolver;
+
+    #[test]
+    fn repeated_svg_placements_share_one_command_tree() -> Result<()> {
+        let mut resolver = MemoryResourceResolver::new();
+        resolver.insert(
+            "icon.svg",
+            b"<svg width='8' height='8'><path d='M1 1L7 7Z'/></svg>".to_vec(),
+        );
+        let mut doc = Document::new().with_resolver(Arc::new(resolver));
+        doc.options_mut().limits.max_asset_requests = 1;
+        doc.load_html("<img src='icon.svg'><img src='icon.svg'><img src='icon.svg'>");
+        doc.render()?;
+        let laid_out = doc.laid_out.as_ref().ok_or(PdfError::NoSourceLoaded)?;
+        let placements: Vec<_> = laid_out
+            .pages
+            .iter()
+            .flat_map(|page| &page.ops)
+            .filter_map(|op| match op {
+                PaintOp::Svg(op) => Some(&op.svg),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(placements.len(), 3);
+        assert!(placements.iter().all(|svg| Arc::ptr_eq(placements[0], svg)));
+        doc.options_mut().limits.max_draw_ops = 14; // 5 per placement
+        assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(_))));
+        Ok(())
     }
 }

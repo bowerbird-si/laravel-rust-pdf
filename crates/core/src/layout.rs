@@ -1,18 +1,19 @@
 //! Paginated CSS 2.1 block, inline, list, table, image, SVG, link, and outline layout engine.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::css::{
-    BorderEdge, Color, ComputedStyle, Display, EffectivePageStyle, Length, ListStyleType, MarginBoxPosition,
+    Color, ComputedStyle, Display, EffectivePageStyle, Length, ListStyleType, MarginBoxPosition,
     MarginContentToken, PageBreak, Stylesheet, TextAlign, WhiteSpace,
 };
 use crate::error::{Diagnostic, DiagnosticKind, PdfError, Result};
 use crate::fonts::{FontId, FontRegistry, char_to_winansi};
-use crate::html::{DomTree, NodeId, NodeKind};
+use crate::html::{AuthorSheet, DomTree, NodeId, NodeKind};
 use crate::images::{DecodedImage, decode_raster_image};
 use crate::options::{BaseContext, EngineOptions};
 use crate::paper::PaperRect;
-use crate::resource::{ResourceBudget, ResourceResolver};
+use crate::resource::{ResourceBudget, ResourceResolver, stylesheet_base};
 use crate::svg::{ParsedSvg, parse_svg};
 
 /// A laid-out text run on a page (top-down CSS coordinates relative to page top-left).
@@ -63,7 +64,7 @@ pub(crate) struct ImageOp {
 /// A placed inline or external SVG graphic.
 #[derive(Debug, Clone)]
 pub(crate) struct SvgOp {
-    pub(crate) svg: ParsedSvg,
+    pub(crate) svg: Arc<ParsedSvg>,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) w: f64,
@@ -93,8 +94,8 @@ pub(crate) struct LinkAnnotation {
 /// Link destination: either an external URI or an internal `#id` anchor.
 #[derive(Debug, Clone)]
 pub(crate) enum LinkTarget {
-    ExternalUri(String),
-    InternalAnchor(String),
+    ExternalUri(Arc<str>),
+    InternalAnchor(Arc<str>),
 }
 
 /// Heading entry recorded for optional PDF outline generation.
@@ -162,6 +163,8 @@ pub(crate) fn layout_document(
         cur_y: 0.0,
         page_has_content: false,
         pending_break_after: false,
+        draw_ops: 0,
+        draw_text_bytes: 0,
     };
 
     engine.init_first_page()?;
@@ -188,7 +191,7 @@ pub(crate) fn layout_document(
         engine.layout_children(body_id, &body_style, content_x, content_w, None)?;
     }
 
-    engine.render_margin_boxes();
+    engine.render_margin_boxes()?;
 
     let LaidOutParts {
         pages,
@@ -234,7 +237,7 @@ enum InlineItem {
         underline: bool,
         line_through: bool,
         white_space: WhiteSpace,
-        link: Option<String>,
+        link: Option<Arc<str>>,
         line_height: f64,
     },
     LineBreak {
@@ -244,13 +247,13 @@ enum InlineItem {
         image_index: usize,
         w: f64,
         h: f64,
-        link: Option<String>,
+        link: Option<Arc<str>>,
     },
     Svg {
-        svg: ParsedSvg,
+        svg: Arc<ParsedSvg>,
         w: f64,
         h: f64,
-        link: Option<String>,
+        link: Option<Arc<str>>,
     },
 }
 
@@ -267,13 +270,15 @@ struct LayoutEngine<'a> {
     pages: Vec<LaidOutPage>,
     images: Vec<DecodedImage>,
     image_cache: BTreeMap<String, Option<usize>>,
-    svg_cache: BTreeMap<String, Option<ParsedSvg>>,
+    svg_cache: BTreeMap<String, Option<Arc<ParsedSvg>>>,
     anchors: BTreeMap<String, (usize, f64)>,
     outlines: Vec<OutlineEntry>,
     cur_page: usize,
     cur_y: f64,
     page_has_content: bool,
     pending_break_after: bool,
+    draw_ops: usize,
+    draw_text_bytes: usize,
 }
 
 impl LayoutEngine<'_> {
@@ -287,6 +292,11 @@ impl LayoutEngine<'_> {
     }
 
     fn init_first_page(&mut self) -> Result<()> {
+        if self.options.limits.max_pages == 0 {
+            return Err(PdfError::LimitExceeded(
+                "document page count exceeded limit of 0".to_owned(),
+            ));
+        }
         let style = self.stylesheet.effective_page_style(self.api_rect, 0);
         let top = style.margin.top;
         self.pages.push(LaidOutPage {
@@ -359,13 +369,45 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
-    fn push_op(&mut self, op: PaintOp) {
-        self.pages[self.cur_page].ops.push(op);
-        self.page_has_content = true;
+    fn charge_draw_ops(&mut self, count: usize) -> Result<()> {
+        self.draw_ops = self
+            .draw_ops
+            .checked_add(count)
+            .filter(|&total| total <= self.options.limits.max_draw_ops)
+            .ok_or_else(|| PdfError::LimitExceeded("drawing operation count exceeded limit".to_owned()))?;
+        Ok(())
     }
 
-    fn push_link(&mut self, link: LinkAnnotation) {
+    fn charge_draw_text(&mut self, text_bytes: usize) -> Result<()> {
+        self.draw_text_bytes = self
+            .draw_text_bytes
+            .checked_add(text_bytes)
+            .filter(|&total| total <= self.options.limits.max_output_bytes)
+            .ok_or_else(|| PdfError::LimitExceeded("layout text bytes exceeded output limit".to_owned()))?;
+        Ok(())
+    }
+
+    fn push_op(&mut self, op: PaintOp) -> Result<()> {
+        let cost = match &op {
+            PaintOp::Svg(svg) => 1usize
+                .saturating_add(svg.svg.commands.len())
+                .saturating_add(svg.svg.path_ops),
+            PaintOp::Text(text) => {
+                self.charge_draw_text(text.text.len())?;
+                1 + usize::from(text.underline) + usize::from(text.line_through)
+            }
+            _ => 1,
+        };
+        self.charge_draw_ops(cost)?;
+        self.pages[self.cur_page].ops.push(op);
+        self.page_has_content = true;
+        Ok(())
+    }
+
+    fn push_link(&mut self, link: LinkAnnotation) -> Result<()> {
+        self.charge_draw_ops(1)?;
         self.pages[self.cur_page].links.push(link);
+        Ok(())
     }
 
     fn record_anchor(&mut self, node_id: NodeId) {
@@ -398,7 +440,7 @@ impl LayoutEngine<'_> {
     ) -> Result<()> {
         let children = self.dom.node(parent_id).children.clone();
         let mut inline_buf: Vec<InlineItem> = Vec::new();
-        let mut active_link: Option<String> = None;
+        let mut active_link: Option<Arc<str>> = None;
 
         for child_id in children {
             match &self.dom.node(child_id).kind {
@@ -434,7 +476,7 @@ impl LayoutEngine<'_> {
                         if tag == "a"
                             && let Some(href) = self.dom.attr(child_id, "href")
                         {
-                            active_link = Some(href.trim().to_owned());
+                            active_link = Some(Arc::from(href.trim()));
                         }
                         self.collect_inline_element(child_id, &style, active_link.clone(), &mut inline_buf)?;
                         active_link = prev_link;
@@ -520,7 +562,7 @@ impl LayoutEngine<'_> {
                 y2: y,
                 width,
                 color: style.border_top.color,
-            }));
+            }))?;
             self.cur_y += width + style.margin.bottom;
             if style.page_break_after == PageBreak::Always {
                 self.pending_break_after = true;
@@ -531,6 +573,7 @@ impl LayoutEngine<'_> {
         let start_page = self.cur_page;
         let start_y = self.cur_y;
         let bg_op_idx = if style.background_color.is_visible() {
+            self.charge_draw_ops(1)?;
             let idx = self.pages[start_page].ops.len();
             self.pages[start_page].ops.push(PaintOp::Rect(RectOp {
                 x: block_x,
@@ -619,7 +662,7 @@ impl LayoutEngine<'_> {
             {
                 r.h = total_h;
             }
-            self.draw_box_borders(block_x, start_y, box_w, total_h, style);
+            self.draw_box_borders(block_x, start_y, box_w, total_h, style)?;
         }
 
         self.cur_y += style.margin.bottom;
@@ -688,7 +731,7 @@ impl LayoutEngine<'_> {
                         self.layout_block(child_id, &child_style, x, avail_w, None)?;
                     } else {
                         let link = if tag == "a" {
-                            self.dom.attr(child_id, "href").map(|h| h.trim().to_owned())
+                            self.dom.attr(child_id, "href").map(|h| Arc::from(h.trim()))
                         } else {
                             None
                         };
@@ -708,7 +751,7 @@ impl LayoutEngine<'_> {
         &mut self,
         node_id: NodeId,
         style: &ComputedStyle,
-        link: Option<String>,
+        link: Option<Arc<str>>,
         out: &mut Vec<InlineItem>,
     ) -> Result<()> {
         let tag = self.dom.tag_name(node_id).unwrap_or("");
@@ -747,7 +790,7 @@ impl LayoutEngine<'_> {
                     let child_link = if ctag == "a" {
                         self.dom
                             .attr(child_id, "href")
-                            .map(|h| h.trim().to_owned())
+                            .map(|h| Arc::from(h.trim()))
                             .or_else(|| link.clone())
                     } else {
                         link.clone()
@@ -763,7 +806,7 @@ impl LayoutEngine<'_> {
         &mut self,
         node_id: NodeId,
         style: &ComputedStyle,
-        link: Option<String>,
+        link: Option<Arc<str>>,
         out: &mut Vec<InlineItem>,
     ) -> Result<()> {
         let Some(src) = self.dom.attr(node_id, "src").map(str::trim) else {
@@ -841,8 +884,9 @@ impl LayoutEngine<'_> {
             || looks_like_svg(&resolved.bytes);
 
         if is_svg {
-            match parse_svg(&resolved.bytes, self.options.dpi) {
+            match parse_svg(&resolved.bytes, self.options.dpi, &self.options.limits) {
                 Ok(svg) => {
+                    let svg = Arc::new(svg);
                     let (w, h) = resolve_replaced_size(
                         svg.width_pt,
                         svg.height_pt,
@@ -911,12 +955,13 @@ impl LayoutEngine<'_> {
         &mut self,
         node_id: NodeId,
         style: &ComputedStyle,
-        link: Option<String>,
+        link: Option<Arc<str>>,
         out: &mut Vec<InlineItem>,
     ) -> Result<()> {
         let xml = self.dom.serialize_xml(node_id);
-        match parse_svg(xml.as_bytes(), self.options.dpi) {
+        match parse_svg(xml.as_bytes(), self.options.dpi, &self.options.limits) {
             Ok(svg) => {
+                let svg = Arc::new(svg);
                 let (w, h) = resolve_replaced_size(
                     svg.width_pt,
                     svg.height_pt,
@@ -941,7 +986,7 @@ impl LayoutEngine<'_> {
         &mut self,
         text: &str,
         style: &ComputedStyle,
-        link: Option<String>,
+        link: Option<Arc<str>>,
         out: &mut Vec<InlineItem>,
     ) {
         let primary = self.fonts.resolve(
@@ -1064,7 +1109,7 @@ impl LayoutEngine<'_> {
                                 w: width,
                                 h: line_h,
                                 color: background,
-                            }));
+                            }))?;
                         }
                         self.push_op(PaintOp::Text(TextOp {
                             x: pen_x,
@@ -1076,9 +1121,9 @@ impl LayoutEngine<'_> {
                             width,
                             underline,
                             line_through,
-                        }));
+                        }))?;
                         if let Some(href) = link {
-                            self.emit_link_rect(pen_x, line_top, width, line_h, &href);
+                            self.emit_link_rect(pen_x, line_top, width, line_h, &href)?;
                         }
                         pen_x += width;
                     }
@@ -1095,9 +1140,9 @@ impl LayoutEngine<'_> {
                             y: img_y,
                             w,
                             h,
-                        }));
+                        }))?;
                         if let Some(href) = link {
-                            self.emit_link_rect(pen_x, img_y, w, h, &href);
+                            self.emit_link_rect(pen_x, img_y, w, h, &href)?;
                         }
                         pen_x += w;
                     }
@@ -1109,9 +1154,9 @@ impl LayoutEngine<'_> {
                             y: svg_y,
                             w,
                             h,
-                        }));
+                        }))?;
                         if let Some(href) = link {
-                            self.emit_link_rect(pen_x, svg_y, w, h, &href);
+                            self.emit_link_rect(pen_x, svg_y, w, h, &href)?;
                         }
                         pen_x += w;
                     }
@@ -1123,7 +1168,7 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
-    fn emit_link_rect(&mut self, x: f64, y: f64, w: f64, h: f64, href: &str) {
+    fn emit_link_rect(&mut self, x: f64, y: f64, w: f64, h: f64, href: &Arc<str>) -> Result<()> {
         if let Some(frag) = href.strip_prefix('#') {
             let trimmed = frag.trim();
             if !trimmed.is_empty() {
@@ -1132,8 +1177,8 @@ impl LayoutEngine<'_> {
                     y,
                     w,
                     h,
-                    target: LinkTarget::InternalAnchor(trimmed.to_owned()),
-                });
+                    target: LinkTarget::InternalAnchor(Arc::clone(href)),
+                })?;
             }
         } else if is_safe_link_uri(href) {
             self.push_link(LinkAnnotation {
@@ -1141,9 +1186,10 @@ impl LayoutEngine<'_> {
                 y,
                 w,
                 h,
-                target: LinkTarget::ExternalUri(href.to_owned()),
-            });
+                target: LinkTarget::ExternalUri(Arc::clone(href)),
+            })?;
         }
+        Ok(())
     }
 
     fn wrap_inline_items(&mut self, items: &[InlineItem], max_w: f64) -> Vec<WrappedLine> {
@@ -1416,19 +1462,17 @@ impl LayoutEngine<'_> {
                                 self.options.dpi,
                                 12.0,
                             );
-                            let span = self
-                                .dom
-                                .attr(col_id, "span")
-                                .and_then(|s| s.parse::<usize>().ok())
-                                .unwrap_or(1)
-                                .max(1);
-                            for _ in 0..span {
-                                col_specs.push(col_style.width);
-                            }
+                            let span = table_span(self.dom, col_id, "span")?;
+                            let cols = table_add(col_specs.len(), span, MAX_TABLE_COLUMNS)?;
+                            col_specs.resize(cols, col_style.width);
                         }
                     }
                 }
-                "col" => col_specs.push(cstyle.width),
+                "col" => {
+                    let span = table_span(self.dom, child_id, "span")?;
+                    let cols = table_add(col_specs.len(), span, MAX_TABLE_COLUMNS)?;
+                    col_specs.resize(cols, cstyle.width);
+                }
                 "thead" => collect_rows(
                     self.dom,
                     self.stylesheet,
@@ -1460,14 +1504,18 @@ impl LayoutEngine<'_> {
 
         // Determine total column count
         let mut num_cols = col_specs.len();
+        let mut expanded_cells = 0usize;
+        let mut rows = 0usize;
         for (row_id, _) in header_rows
             .iter()
             .chain(body_rows.iter())
             .chain(footer_rows.iter())
         {
-            let count = count_row_columns(self.dom, *row_id);
+            let count = count_row_columns(self.dom, *row_id, &mut expanded_cells)?;
+            rows = table_add(rows, 1, MAX_TABLE_CELLS)?;
             num_cols = num_cols.max(count);
         }
+        table_area(rows, num_cols)?;
         if num_cols == 0 {
             return Ok(());
         }
@@ -1552,7 +1600,7 @@ impl LayoutEngine<'_> {
             let colspan = self
                 .dom
                 .attr(cell_id, "colspan")
-                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|s| s.trim().parse::<usize>().ok())
                 .unwrap_or(1)
                 .max(1);
             let cell_w: f64 = col_widths
@@ -1647,7 +1695,7 @@ impl LayoutEngine<'_> {
             let colspan = self
                 .dom
                 .attr(cell_id, "colspan")
-                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|s| s.trim().parse::<usize>().ok())
                 .unwrap_or(1)
                 .max(1);
             let cell_w: f64 = col_widths
@@ -1670,9 +1718,9 @@ impl LayoutEngine<'_> {
                     w: cell_w,
                     h: row_h,
                     color: bg,
-                }));
+                }))?;
             }
-            self.draw_box_borders(cell_x, row_y, cell_w, row_h, &cstyle);
+            self.draw_box_borders(cell_x, row_y, cell_w, row_h, &cstyle)?;
 
             // Render cell content pinned to row_page so cells sit side-by-side cleanly
             self.cur_page = row_page;
@@ -1694,42 +1742,28 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
-    fn draw_box_borders(&mut self, x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) {
-        draw_edge_line(
-            &mut self.pages[self.cur_page].ops,
-            &style.border_top,
-            x,
-            y,
-            x + w,
-            y,
-        );
-        draw_edge_line(
-            &mut self.pages[self.cur_page].ops,
-            &style.border_right,
-            x + w,
-            y,
-            x + w,
-            y + h,
-        );
-        draw_edge_line(
-            &mut self.pages[self.cur_page].ops,
-            &style.border_bottom,
-            x,
-            y + h,
-            x + w,
-            y + h,
-        );
-        draw_edge_line(
-            &mut self.pages[self.cur_page].ops,
-            &style.border_left,
-            x,
-            y,
-            x,
-            y + h,
-        );
+    fn draw_box_borders(&mut self, x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) -> Result<()> {
+        for (edge, x1, y1, x2, y2) in [
+            (&style.border_top, x, y, x + w, y),
+            (&style.border_right, x + w, y, x + w, y + h),
+            (&style.border_bottom, x, y + h, x + w, y + h),
+            (&style.border_left, x, y, x, y + h),
+        ] {
+            if edge.visible && edge.width > 0.0 && edge.color.is_visible() {
+                self.push_op(PaintOp::Line(LineOp {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    width: edge.width,
+                    color: edge.color,
+                }))?;
+            }
+        }
+        Ok(())
     }
 
-    fn render_margin_boxes(&mut self) {
+    fn render_margin_boxes(&mut self) -> Result<()> {
         let total_pages = self.pages.len();
         for page_idx in 0..total_pages {
             let page_style = self.pages[page_idx].style.clone();
@@ -1742,7 +1776,7 @@ impl LayoutEngine<'_> {
 
             for mb in &page_style.margin_boxes {
                 let mut text = String::new();
-                for tok in &mb.content {
+                for tok in mb.content.iter() {
                     match tok {
                         MarginContentToken::Literal(s) => text.push_str(s),
                         MarginContentToken::PageCounter => {
@@ -1759,7 +1793,7 @@ impl LayoutEngine<'_> {
                 let fams = mb
                     .font_family
                     .clone()
-                    .map(|f| vec![f])
+                    .map(|f| vec![f.to_string()])
                     .unwrap_or_else(|| vec![self.options.default_font.clone()]);
                 let font = self
                     .fonts
@@ -1787,6 +1821,8 @@ impl LayoutEngine<'_> {
                     | MarginBoxPosition::BottomRight => page_h - (margin.bottom / 2.0) + (asc / 2.0),
                 };
 
+                self.charge_draw_ops(1)?;
+                self.charge_draw_text(text.len())?;
                 self.pages[page_idx].ops.push(PaintOp::Text(TextOp {
                     x,
                     baseline_y,
@@ -1800,6 +1836,7 @@ impl LayoutEngine<'_> {
                 }));
             }
         }
+        Ok(())
     }
 }
 
@@ -1833,33 +1870,20 @@ enum PlacedInline {
         underline: bool,
         line_through: bool,
         width: f64,
-        link: Option<String>,
+        link: Option<Arc<str>>,
     },
     Image {
         image_index: usize,
         w: f64,
         h: f64,
-        link: Option<String>,
+        link: Option<Arc<str>>,
     },
     Svg {
-        svg: ParsedSvg,
+        svg: Arc<ParsedSvg>,
         w: f64,
         h: f64,
-        link: Option<String>,
+        link: Option<Arc<str>>,
     },
-}
-
-fn draw_edge_line(ops: &mut Vec<PaintOp>, edge: &BorderEdge, x1: f64, y1: f64, x2: f64, y2: f64) {
-    if edge.visible && edge.width > 0.0 && edge.color.is_visible() {
-        ops.push(PaintOp::Line(LineOp {
-            x1,
-            y1,
-            x2,
-            y2,
-            width: edge.width,
-            color: edge.color,
-        }));
-    }
 }
 
 fn is_block_level(display: Display) -> bool {
@@ -1942,19 +1966,53 @@ fn collect_rows(
     }
 }
 
-fn count_row_columns(dom: &DomTree, row_id: NodeId) -> usize {
+const MAX_TABLE_SPAN: usize = 128;
+const MAX_TABLE_COLUMNS: usize = 1024;
+const MAX_TABLE_CELLS: usize = 100_000;
+
+fn table_limit() -> PdfError {
+    PdfError::LimitExceeded("table span, column or cell count exceeded limit".to_owned())
+}
+
+fn table_span(dom: &DomTree, node: NodeId, name: &str) -> Result<usize> {
+    let Some(value) = dom.attr(node, name) else {
+        return Ok(1);
+    };
+    let value = value.trim().strip_prefix('+').unwrap_or(value.trim());
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(1);
+    }
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|&span| span <= MAX_TABLE_SPAN)
+        .map(|span| span.max(1))
+        .ok_or_else(table_limit)
+}
+
+fn table_add(left: usize, right: usize, max: usize) -> Result<usize> {
+    left.checked_add(right)
+        .filter(|&sum| sum <= max)
+        .ok_or_else(table_limit)
+}
+
+fn table_area(rows: usize, columns: usize) -> Result<usize> {
+    rows.checked_mul(columns)
+        .filter(|&area| area <= MAX_TABLE_CELLS)
+        .ok_or_else(table_limit)
+}
+
+fn count_row_columns(dom: &DomTree, row_id: NodeId, expanded_cells: &mut usize) -> Result<usize> {
     let mut count = 0usize;
     for &cell_id in &dom.node(row_id).children {
         if matches!(dom.tag_name(cell_id), Some("td" | "th")) {
-            let span = dom
-                .attr(cell_id, "colspan")
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(1)
-                .max(1);
-            count += span;
+            let colspan = table_span(dom, cell_id, "colspan")?;
+            let rowspan = table_span(dom, cell_id, "rowspan")?;
+            count = table_add(count, colspan, MAX_TABLE_COLUMNS)?;
+            *expanded_cells = table_add(*expanded_cells, table_area(rowspan, colspan)?, MAX_TABLE_CELLS)?;
         }
     }
-    count
+    Ok(count)
 }
 
 fn compute_column_widths(col_specs: &[Length], num_cols: usize, table_w: f64) -> Vec<f64> {
@@ -2129,58 +2187,92 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 fn is_safe_link_uri(href: &str) -> bool {
-    let lower = href.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    ["http://", "https://", "mailto:"].iter().any(|prefix| {
+        href.get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    })
 }
 
 /// Loads external stylesheets (`<link>` and `@import`) into `stylesheet` through `resolver`,
 /// preventing recursive import loops and honoring resource quotas.
-pub(crate) fn load_external_stylesheets(
-    linked_hrefs: &[String],
-    stylesheet: &mut Stylesheet,
+pub(crate) fn load_author_stylesheets(
+    sheets: &[AuthorSheet],
     base: &BaseContext,
     options: &EngineOptions,
     resolver: &dyn ResourceResolver,
     budget: &mut ResourceBudget,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<()> {
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = linked_hrefs.to_vec();
-    queue.extend(std::mem::take(&mut stylesheet.imports));
-
-    while let Some(href) = queue.pop() {
-        if !visited.insert(href.clone()) {
-            continue;
+) -> Result<Stylesheet> {
+    let mut stylesheet = Stylesheet::default();
+    let mut loader = StylesheetLoader {
+        options,
+        resolver,
+        budget,
+        diagnostics,
+        active: Vec::new(),
+    };
+    for sheet in sheets {
+        match sheet {
+            AuthorSheet::Inline(css) => loader.parse(&mut stylesheet, css, base)?,
+            AuthorSheet::Linked(href) => loader.load(&mut stylesheet, href, base)?,
         }
-        budget.charge_request()?;
-        match resolver.resolve(&href, base, options) {
-            Ok(res) => {
-                budget.check_asset_size(res.bytes.len())?;
-                match std::str::from_utf8(&res.bytes) {
-                    Ok(css) => {
-                        stylesheet.parse_into(css, options.default_media_type, options.dpi);
-                        for imp in std::mem::take(&mut stylesheet.imports) {
-                            if !visited.contains(&imp) {
-                                queue.push(imp);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        diagnostics.push(Diagnostic::new(
-                            DiagnosticKind::Resource,
-                            format!("stylesheet {href:?} is not valid UTF-8: {e}"),
-                        ));
-                    }
-                }
-            }
-            Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
+    }
+    Ok(stylesheet)
+}
+
+struct StylesheetLoader<'a> {
+    options: &'a EngineOptions,
+    resolver: &'a dyn ResourceResolver,
+    budget: &'a mut ResourceBudget,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    active: Vec<std::path::PathBuf>,
+}
+
+impl StylesheetLoader<'_> {
+    fn parse(&mut self, sheet: &mut Stylesheet, css: &str, base: &BaseContext) -> Result<()> {
+        sheet.parse_into(css, self.options, base, |sheet, href| {
+            self.load(sheet, href, base)
+        })
+    }
+
+    fn load(&mut self, sheet: &mut Stylesheet, href: &str, base: &BaseContext) -> Result<()> {
+        self.budget.charge_request()?;
+        let res = match self.resolver.resolve(href, base, self.options) {
+            Ok(res) => res,
+            Err(err @ PdfError::LimitExceeded(_)) => return Err(err),
             Err(err) => {
-                diagnostics.push(Diagnostic::new(
+                self.diagnostics.push(Diagnostic::new(
                     DiagnosticKind::Resource,
                     format!("failed to load stylesheet {href:?}: {err}"),
                 ));
+                return Ok(());
             }
+        };
+        self.budget.check_asset_size(res.bytes.len())?;
+        let (source, sheet_base) = stylesheet_base(href, res.resolved_path.as_deref(), base);
+        // Only detect cycles on the active import chain. Repeated links and imports
+        // in separate branches are valid and each contributes to the cascade.
+        if self.active.contains(&source) {
+            return Ok(());
         }
+        if self.active.len() >= self.options.limits.max_css_depth.min(64) {
+            return Err(PdfError::LimitExceeded(
+                "CSS import nesting depth exceeded limit".to_owned(),
+            ));
+        }
+        let css = match std::str::from_utf8(&res.bytes) {
+            Ok(css) => css,
+            Err(err) => {
+                self.diagnostics.push(Diagnostic::new(
+                    DiagnosticKind::Resource,
+                    format!("stylesheet {href:?} is not valid UTF-8: {err}"),
+                ));
+                return Ok(());
+            }
+        };
+        self.active.push(source);
+        let result = self.parse(sheet, css, &sheet_base);
+        self.active.pop();
+        result
     }
-    Ok(())
 }

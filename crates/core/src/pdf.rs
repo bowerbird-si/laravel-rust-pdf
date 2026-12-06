@@ -1,12 +1,13 @@
 //! ISO 32000-1 (PDF 1.7) document serialization using `pdf-writer`.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{self, Write};
+use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use pdf_writer::types::{ActionType, AnnotationType, CidFontType, FontFlags, SystemInfo};
-use pdf_writer::{Content, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
+use pdf_writer::{Buf, Content, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
 
 use crate::error::{PdfError, Result};
 use crate::fonts::{Base14Font, EmbeddedFont, FontId};
@@ -23,6 +24,7 @@ pub(crate) fn write_pdf(
     info: &DocumentInfo,
     enable_outline: bool,
     output_options: OutputOptions,
+    max_bytes: usize,
 ) -> Result<Vec<u8>> {
     let mut pdf = Pdf::new();
     pdf.set_version(1, 7);
@@ -44,7 +46,8 @@ pub(crate) fn write_pdf(
     let content_ids: Vec<Ref> = (0..page_count).map(|_| alloc()).collect();
 
     // Pre-encode all page content streams so `doc.fonts` records all used glyphs and Base 14 fonts
-    let mut encoded_streams: Vec<Vec<u8>> = Vec::with_capacity(page_count);
+    let mut encoded_streams: Vec<Buf> = Vec::with_capacity(page_count);
+    let mut unencoded_budget = max_bytes;
     for page in &doc.pages {
         let mut content = Content::new();
         let mb = page.style.media_box;
@@ -132,6 +135,7 @@ pub(crate) fn write_pdf(
                                     content.close_path();
                                 }
                             }
+                            check_bytes(content.len(), unencoded_budget)?;
                         }
                         match (cmd.fill.is_some(), cmd.stroke.is_some() && cmd.stroke_width > 0.0) {
                             (true, true) => {
@@ -199,22 +203,18 @@ pub(crate) fn write_pdf(
                     }
                 }
             }
+            check_bytes(content.len(), unencoded_budget)?;
         }
-        encoded_streams.push(content.finish().to_vec());
+        let stream = content.finish();
+        check_bytes(stream.len(), unencoded_budget)?;
+        unencoded_budget -= stream.len();
+        encoded_streams.push(stream);
     }
 
     // Allocate font refs
     let mut base14_refs: BTreeMap<Base14Font, Ref> = BTreeMap::new();
     for &b in &doc.fonts.used_base14 {
         base14_refs.insert(b, alloc());
-    }
-
-    struct TrueTypeRefs {
-        type0: Ref,
-        cid: Ref,
-        descriptor: Ref,
-        font_file2: Ref,
-        to_unicode: Ref,
     }
 
     let mut tt_refs: Vec<Option<TrueTypeRefs>> = Vec::with_capacity(doc.fonts.embedded.len());
@@ -260,7 +260,7 @@ pub(crate) fn write_pdf(
                     refs.push((alloc(), rect, ResolvedAnnotTarget::Uri(uri.clone())));
                 }
                 LinkTarget::InternalAnchor(anchor) => {
-                    if let Some(&(target_page, target_y)) = doc.anchors.get(anchor)
+                    if let Some(&(target_page, target_y)) = doc.anchors.get(anchor[1..].trim())
                         && target_page < page_count
                     {
                         let target_mb = doc.pages[target_page].style.media_box;
@@ -306,6 +306,7 @@ pub(crate) fn write_pdf(
 
     // Write Info dictionary
     write_info_dict(&mut pdf, info_id, info);
+    check_bytes(pdf.len(), max_bytes)?;
 
     // Write Pages, Content streams, and Annotations
     for page_idx in 0..page_count {
@@ -343,13 +344,17 @@ pub(crate) fn write_pdf(
         }
 
         // Write page content stream (compressed or uncompressed)
+        let stream_budget = remaining_bytes(&pdf, max_bytes)?;
         if output_options.compress {
-            let compressed = zlib_compress(&encoded_streams[page_idx])?;
+            let compressed = zlib_compress(&encoded_streams[page_idx], stream_budget)?;
             pdf.stream(content_ids[page_idx], &compressed)
                 .filter(Filter::FlateDecode);
         } else {
+            check_bytes(encoded_streams[page_idx].len(), stream_budget)?;
             pdf.stream(content_ids[page_idx], &encoded_streams[page_idx]);
         }
+
+        check_bytes(pdf.len(), max_bytes)?;
 
         // Write link annotations
         for (annot_ref, rect, target) in &page_annot_refs[page_idx] {
@@ -373,6 +378,8 @@ pub(crate) fn write_pdf(
                         .xyz(*left, *top, None);
                 }
             }
+            drop(annot);
+            check_bytes(pdf.len(), max_bytes)?;
         }
     }
 
@@ -388,21 +395,13 @@ pub(crate) fn write_pdf(
         let Some(refs) = opt.as_ref() else {
             continue;
         };
-        write_embedded_truetype(
-            &mut pdf,
-            &doc.fonts.embedded[idx],
-            refs.type0,
-            refs.cid,
-            refs.descriptor,
-            refs.font_file2,
-            refs.to_unicode,
-        )?;
+        write_embedded_truetype(&mut pdf, &doc.fonts.embedded[idx], refs, max_bytes)?;
     }
 
     // Write Image XObjects
     for (idx, img) in doc.images.iter().enumerate() {
         let (img_ref, smask_ref) = image_refs[idx];
-        write_image_xobject(&mut pdf, img, img_ref, smask_ref)?;
+        write_image_xobject(&mut pdf, img, img_ref, smask_ref, max_bytes)?;
     }
 
     // Write Outline tree if enabled
@@ -414,14 +413,18 @@ pub(crate) fn write_pdf(
             &page_ids,
             &doc.pages,
             &mut alloc,
-        );
+            max_bytes,
+        )?;
     }
 
-    Ok(pdf.finish())
+    check_bytes(pdf.len(), max_bytes)?;
+    let bytes = pdf.finish();
+    check_bytes(bytes.len(), max_bytes)?;
+    Ok(bytes)
 }
 
 enum ResolvedAnnotTarget {
-    Uri(String),
+    Uri(Arc<str>),
     Dest { page_ref: Ref, left: f32, top: f32 },
 }
 
@@ -446,27 +449,32 @@ fn write_info_dict(pdf: &mut Pdf, info_id: Ref, info: &DocumentInfo) {
     dict.producer(TextStr(producer));
 }
 
+struct TrueTypeRefs {
+    type0: Ref,
+    cid: Ref,
+    descriptor: Ref,
+    font_file2: Ref,
+    to_unicode: Ref,
+}
+
 fn write_embedded_truetype(
     pdf: &mut Pdf,
     font: &EmbeddedFont,
-    t0_ref: Ref,
-    cid_ref: Ref,
-    desc_ref: Ref,
-    file_ref: Ref,
-    cmap_ref: Ref,
+    refs: &TrueTypeRefs,
+    max_bytes: usize,
 ) -> Result<()> {
     let ps_bytes = font.postscript_name.as_bytes();
     let upm = f32::from(font.units_per_em.max(1));
     let scale = 1000.0 / upm;
 
-    pdf.type0_font(t0_ref)
+    pdf.type0_font(refs.type0)
         .base_font(Name(ps_bytes))
         .encoding_predefined(Name(b"Identity-H"))
-        .descendant_font(cid_ref)
-        .to_unicode(cmap_ref);
+        .descendant_font(refs.cid)
+        .to_unicode(refs.to_unicode);
 
     {
-        let mut cid = pdf.cid_font(cid_ref);
+        let mut cid = pdf.cid_font(refs.cid);
         cid.subtype(CidFontType::Type2)
             .base_font(Name(ps_bytes))
             .system_info(SystemInfo {
@@ -474,7 +482,7 @@ fn write_embedded_truetype(
                 ordering: Str(b"Identity"),
                 supplement: 0,
             })
-            .font_descriptor(desc_ref)
+            .font_descriptor(refs.descriptor)
             .default_width(500.0)
             .cid_to_gid_map_predefined(Name(b"Identity"));
 
@@ -489,7 +497,7 @@ fn write_embedded_truetype(
         flags |= FontFlags::ITALIC;
     }
 
-    pdf.font_descriptor(desc_ref)
+    pdf.font_descriptor(refs.descriptor)
         .name(Name(ps_bytes))
         .flags(flags)
         .bbox(Rect::new(
@@ -503,18 +511,19 @@ fn write_embedded_truetype(
         .descent(f32::from(font.descender) * scale)
         .cap_height(f32::from(font.cap_height) * scale)
         .stem_v(if font.bold { 120.0 } else { 80.0 })
-        .font_file2(file_ref);
+        .font_file2(refs.font_file2);
 
-    let compressed_ttf = zlib_compress(&font.data)?;
-    pdf.stream(file_ref, &compressed_ttf)
+    let compressed_ttf = zlib_compress(&font.data, remaining_bytes(pdf, max_bytes)?)?;
+    pdf.stream(refs.font_file2, &compressed_ttf)
         .filter(Filter::FlateDecode)
         .pair(Name(b"Length1"), font.data.len() as i32);
 
     let cmap = build_tounicode_cmap(&font.used_glyphs);
-    let compressed_cmap = zlib_compress(cmap.as_bytes())?;
-    pdf.stream(cmap_ref, &compressed_cmap).filter(Filter::FlateDecode);
+    let compressed_cmap = zlib_compress(cmap.as_bytes(), remaining_bytes(pdf, max_bytes)?)?;
+    pdf.stream(refs.to_unicode, &compressed_cmap)
+        .filter(Filter::FlateDecode);
 
-    Ok(())
+    check_bytes(pdf.len(), max_bytes)
 }
 
 fn build_tounicode_cmap(used: &BTreeMap<u16, (char, u16)>) -> String {
@@ -553,9 +562,11 @@ fn write_image_xobject(
     img: &DecodedImage,
     img_ref: Ref,
     smask_ref: Option<Ref>,
+    max_bytes: usize,
 ) -> Result<()> {
     match &img.data {
         ImagePixelData::JpegRgb(raw) => {
+            check_bytes(raw.len(), remaining_bytes(pdf, max_bytes)?)?;
             let mut xobj = pdf.image_xobject(img_ref, raw);
             xobj.width(img.width as i32)
                 .height(img.height as i32)
@@ -565,6 +576,7 @@ fn write_image_xobject(
             xobj.filter(Filter::DctDecode);
         }
         ImagePixelData::JpegGray(raw) => {
+            check_bytes(raw.len(), remaining_bytes(pdf, max_bytes)?)?;
             let mut xobj = pdf.image_xobject(img_ref, raw);
             xobj.width(img.width as i32)
                 .height(img.height as i32)
@@ -574,7 +586,7 @@ fn write_image_xobject(
             xobj.filter(Filter::DctDecode);
         }
         ImagePixelData::Rgb { rgb, alpha } => {
-            let compressed = zlib_compress(rgb)?;
+            let compressed = zlib_compress(rgb, remaining_bytes(pdf, max_bytes)?)?;
             {
                 let mut xobj = pdf.image_xobject(img_ref, &compressed);
                 xobj.width(img.width as i32)
@@ -588,7 +600,7 @@ fn write_image_xobject(
                 xobj.filter(Filter::FlateDecode);
             }
             if let (Some(sm), Some(alpha_bytes)) = (smask_ref, alpha) {
-                let compressed_alpha = zlib_compress(alpha_bytes)?;
+                let compressed_alpha = zlib_compress(alpha_bytes, remaining_bytes(pdf, max_bytes)?)?;
                 let mut mask = pdf.image_xobject(sm, &compressed_alpha);
                 mask.width(img.width as i32)
                     .height(img.height as i32)
@@ -599,13 +611,14 @@ fn write_image_xobject(
             }
         }
     }
-    Ok(())
+    check_bytes(pdf.len(), max_bytes)
 }
 
 struct OutlineNode {
     ref_id: Ref,
     entry_idx: usize,
     parent: Option<usize>,
+    sibling_index: usize,
     children: Vec<usize>,
 }
 
@@ -616,9 +629,10 @@ fn write_outlines(
     page_ids: &[Ref],
     pages: &[crate::layout::LaidOutPage],
     alloc: &mut impl FnMut() -> Ref,
-) {
+    max_bytes: usize,
+) -> Result<()> {
     if entries.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut nodes: Vec<OutlineNode> = entries
@@ -628,6 +642,7 @@ fn write_outlines(
             ref_id: alloc(),
             entry_idx: i,
             parent: None,
+            sibling_index: 0,
             children: Vec::new(),
         })
         .collect();
@@ -645,8 +660,10 @@ fn write_outlines(
         }
         if let Some(&(parent_idx, _)) = stack.last() {
             nodes[idx].parent = Some(parent_idx);
+            nodes[idx].sibling_index = nodes[parent_idx].children.len();
             nodes[parent_idx].children.push(idx);
         } else {
+            nodes[idx].sibling_index = top_level.len();
             top_level.push(idx);
         }
         stack.push((idx, entry.level));
@@ -667,7 +684,7 @@ fn write_outlines(
             Some(p) => &nodes[p].children,
             None => &top_level,
         };
-        let pos = siblings.iter().position(|&s| s == i).unwrap_or(0);
+        let pos = nodes[i].sibling_index;
         let prev_ref = if pos > 0 {
             Some(nodes[siblings[pos - 1]].ref_id)
         } else {
@@ -697,7 +714,10 @@ fn write_outlines(
                 .page(page_ids[entry.page_index])
                 .xyz(mb.x1 as f32, pdf_y, None);
         }
+        drop(item);
+        check_bytes(pdf.len(), max_bytes)?;
     }
+    Ok(())
 }
 
 fn count_descendants(nodes: &[OutlineNode], idx: usize) -> usize {
@@ -708,8 +728,57 @@ fn count_descendants(nodes: &[OutlineNode], idx: usize) -> usize {
     total
 }
 
-fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(data)?;
-    encoder.finish().map_err(PdfError::from)
+fn output_limit() -> PdfError {
+    PdfError::LimitExceeded("PDF output bytes exceeded limit".to_owned())
+}
+
+fn check_bytes(size: usize, max_bytes: usize) -> Result<()> {
+    if size > max_bytes {
+        Err(output_limit())
+    } else {
+        Ok(())
+    }
+}
+
+fn remaining_bytes(pdf: &Pdf, max_bytes: usize) -> Result<usize> {
+    max_bytes.checked_sub(pdf.len()).ok_or_else(output_limit)
+}
+
+/// Compression must not allocate an output stream that cannot fit in the PDF.
+struct LimitedBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for LimitedBuffer {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        if chunk.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other(output_limit()));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn zlib_compress(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    let mut encoder = ZlibEncoder::new(
+        LimitedBuffer {
+            bytes: Vec::new(),
+            limit: max_bytes,
+        },
+        Compression::default(),
+    );
+    let map_error = |err: io::Error| {
+        if err.get_ref().is_some_and(|inner| inner.is::<PdfError>()) {
+            output_limit()
+        } else {
+            PdfError::Io(err)
+        }
+    };
+    encoder.write_all(data).map_err(map_error)?;
+    Ok(encoder.finish().map_err(map_error)?.bytes)
 }

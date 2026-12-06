@@ -1,7 +1,10 @@
 //! CSS 2.1 and CSS Paged Media Level 3 parser, selector matcher, and style cascade.
 
+use std::sync::Arc;
+
+use crate::error::{PdfError, Result};
 use crate::html::{DomTree, NodeId, NodeKind};
-use crate::options::MediaType;
+use crate::options::{BaseContext, EngineOptions, MediaType};
 use crate::paper::{Orientation, PaperRect, named_paper_rect};
 
 /// sRGB color (0..=255 per channel).
@@ -258,9 +261,9 @@ pub(crate) enum MarginBoxPosition {
 #[derive(Debug, Clone)]
 pub(crate) struct MarginBoxRule {
     pub(crate) position: MarginBoxPosition,
-    pub(crate) content: Vec<MarginContentToken>,
+    pub(crate) content: Arc<[MarginContentToken]>,
     pub(crate) font_size: f64,
-    pub(crate) font_family: Option<String>,
+    pub(crate) font_family: Option<Arc<str>>,
     pub(crate) color: Color,
 }
 
@@ -298,6 +301,7 @@ pub(crate) struct EffectivePageStyle {
 pub(crate) struct FontFaceRule {
     pub(crate) family: String,
     pub(crate) src_url: String,
+    pub(crate) base: BaseContext,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
 }
@@ -436,18 +440,49 @@ pub(crate) struct Stylesheet {
     rules: Vec<StyleRule>,
     pub(crate) page_rules: Vec<PageRule>,
     pub(crate) font_faces: Vec<FontFaceRule>,
-    pub(crate) imports: Vec<String>,
-    next_order: usize,
+    rule_count: usize,
+    source_bytes: usize,
 }
 
 impl Stylesheet {
-    /// Parses CSS text and appends matching rules under `media_type` and `dpi`.
-    pub(crate) fn parse_into(&mut self, css: &str, media_type: MediaType, dpi: f64) {
+    /// Parses CSS in cascade order, resolving imports at the point where they appear.
+    pub(crate) fn parse_into(
+        &mut self,
+        css: &str,
+        options: &EngineOptions,
+        base: &BaseContext,
+        mut load_import: impl FnMut(&mut Self, &str) -> Result<()>,
+    ) -> Result<()> {
+        self.source_bytes = self
+            .source_bytes
+            .checked_add(css.len())
+            .filter(|&total| total <= options.limits.max_css_bytes)
+            .ok_or_else(|| PdfError::LimitExceeded("aggregate CSS bytes exceeded limit".to_owned()))?;
         let cleaned = strip_css_comments(css);
-        self.parse_block(&cleaned, media_type, dpi);
+        self.parse_block(&cleaned, options, base, 0, &mut load_import)
     }
 
-    fn parse_block(&mut self, input: &str, media_type: MediaType, dpi: f64) {
+    fn charge_rule(&mut self, max_rules: usize) -> Result<()> {
+        if self.rule_count >= max_rules {
+            return Err(PdfError::LimitExceeded(
+                "CSS rule count exceeded limit".to_owned(),
+            ));
+        }
+        self.rule_count += 1;
+        Ok(())
+    }
+
+    fn parse_block(
+        &mut self,
+        input: &str,
+        options: &EngineOptions,
+        base: &BaseContext,
+        depth: usize,
+        load_import: &mut impl FnMut(&mut Self, &str) -> Result<()>,
+    ) -> Result<()> {
+        let max_depth = options.limits.max_css_depth.min(64);
+        let max_rules = options.limits.max_css_rules;
+        let dpi = options.dpi;
         let bytes = input.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -455,6 +490,7 @@ impl Stylesheet {
             if i >= bytes.len() {
                 break;
             }
+            self.charge_rule(max_rules)?;
             if bytes[i] == b'@' {
                 let start = i;
                 while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b';' {
@@ -463,25 +499,28 @@ impl Stylesheet {
                 let prelude = input[start..i].trim();
                 if i < bytes.len() && bytes[i] == b';' {
                     i += 1;
-                    if let Some(import_url) = parse_import_prelude(prelude) {
-                        self.imports.push(import_url);
+                    if depth == 0
+                        && let Some((url, media)) = parse_import_prelude(prelude)
+                        && (media.is_empty() || media_matches(media, options.default_media_type))
+                    {
+                        load_import(self, url)?;
                     }
                     continue;
                 }
                 if i < bytes.len() && bytes[i] == b'{' {
-                    let body = extract_braced_block(input, &mut i);
+                    let body = extract_braced_block(input, &mut i, max_depth - depth)?;
                     let lower = prelude.to_ascii_lowercase();
                     if lower.starts_with("@media") {
                         let query = prelude[6..].trim();
-                        if media_matches(query, media_type) {
-                            self.parse_block(&body, media_type, dpi);
+                        if media_matches(query, options.default_media_type) {
+                            self.parse_block(body, options, base, depth + 1, load_import)?;
                         }
                     } else if lower.starts_with("@page") {
                         let pseudo = parse_page_pseudo(prelude[5..].trim());
-                        let rule = parse_page_rule(pseudo, &body, dpi);
+                        let rule = parse_page_rule(pseudo, body, dpi, || self.charge_rule(max_rules))?;
                         self.page_rules.push(rule);
                     } else if lower.starts_with("@font-face")
-                        && let Some(ff) = parse_font_face(&body)
+                        && let Some(ff) = parse_font_face(body, base)
                     {
                         self.font_faces.push(ff);
                     }
@@ -495,12 +534,11 @@ impl Stylesheet {
                     break;
                 }
                 let selector_text = input[sel_start..i].trim();
-                let body = extract_braced_block(input, &mut i);
+                let body = extract_braced_block(input, &mut i, max_depth - depth)?;
                 let selectors = parse_selector_list(selector_text);
-                let declarations = parse_declarations(&body);
+                let declarations = parse_declarations(body);
                 if !selectors.is_empty() && !declarations.is_empty() {
-                    let order = self.next_order;
-                    self.next_order += 1;
+                    let order = self.rules.len();
                     self.rules.push(StyleRule {
                         selectors,
                         declarations,
@@ -509,6 +547,7 @@ impl Stylesheet {
                 }
             }
         }
+        Ok(())
     }
 
     /// Computes effective page MediaBox, margins, and margin boxes for 0-based `page_index`.
@@ -1500,10 +1539,15 @@ fn skip_ws(bytes: &[u8], i: &mut usize) {
     }
 }
 
-fn extract_braced_block(input: &str, i: &mut usize) -> String {
+fn extract_braced_block<'a>(input: &'a str, i: &mut usize, max_depth: usize) -> Result<&'a str> {
     let bytes = input.as_bytes();
     if *i >= bytes.len() || bytes[*i] != b'{' {
-        return String::new();
+        return Ok("");
+    }
+    if max_depth == 0 {
+        return Err(PdfError::LimitExceeded(
+            "CSS block nesting depth exceeded limit".to_owned(),
+        ));
     }
     *i += 1;
     let start = *i;
@@ -1522,13 +1566,20 @@ fn extract_braced_block(input: &str, i: &mut usize) -> String {
         } else {
             match b {
                 b'\'' | b'"' => quote = Some(b),
-                b'{' => depth += 1,
+                b'{' => {
+                    if depth == max_depth {
+                        return Err(PdfError::LimitExceeded(
+                            "CSS block nesting depth exceeded limit".to_owned(),
+                        ));
+                    }
+                    depth += 1;
+                }
                 b'}' => {
                     depth -= 1;
                     if depth == 0 {
-                        let body = input[start..*i].to_owned();
+                        let body = &input[start..*i];
                         *i += 1;
-                        return body;
+                        return Ok(body);
                     }
                 }
                 _ => {}
@@ -1536,7 +1587,7 @@ fn extract_braced_block(input: &str, i: &mut usize) -> String {
         }
         *i += 1;
     }
-    input[start..*i].to_owned()
+    Ok(&input[start..*i])
 }
 
 fn media_matches(query: &str, media_type: MediaType) -> bool {
@@ -1561,24 +1612,25 @@ fn media_matches(query: &str, media_type: MediaType) -> bool {
     false
 }
 
-fn parse_import_prelude(prelude: &str) -> Option<String> {
-    let rest = prelude.strip_prefix("@import")?.trim();
-    if let Some(inner) = rest.strip_prefix("url(").and_then(|s| s.split(')').next()) {
-        let cleaned = inner.trim().trim_matches(['"', '\'']).trim();
-        if !cleaned.is_empty() {
-            return Some(cleaned.to_owned());
-        }
-    } else if rest.starts_with('"') || rest.starts_with('\'') {
-        let q = rest.chars().next()?;
-        let after = &rest[1..];
-        if let Some(end) = after.find(q) {
-            let cleaned = after[..end].trim();
-            if !cleaned.is_empty() {
-                return Some(cleaned.to_owned());
-            }
-        }
+fn parse_import_prelude(prelude: &str) -> Option<(&str, &str)> {
+    if !prelude.get(..7)?.eq_ignore_ascii_case("@import") {
+        return None;
     }
-    None
+    let rest = prelude[7..].trim();
+    let (url, media) = if rest
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url("))
+    {
+        rest[4..].split_once(')')?
+    } else {
+        let quote = rest.chars().next()?;
+        if !matches!(quote, '\'' | '"') {
+            return None;
+        }
+        rest[1..].split_once(quote)?
+    };
+    let url = url.trim().trim_matches(['"', '\'']).trim();
+    (!url.is_empty()).then_some((url, media.trim()))
 }
 
 fn parse_page_pseudo(prelude: &str) -> PagePseudo {
@@ -1594,7 +1646,12 @@ fn parse_page_pseudo(prelude: &str) -> PagePseudo {
     }
 }
 
-fn parse_page_rule(pseudo: PagePseudo, body: &str, dpi: f64) -> PageRule {
+fn parse_page_rule(
+    pseudo: PagePseudo,
+    body: &str,
+    dpi: f64,
+    mut charge_rule: impl FnMut() -> Result<()>,
+) -> Result<PageRule> {
     let mut rule = PageRule {
         pseudo,
         size: None,
@@ -1621,9 +1678,10 @@ fn parse_page_rule(pseudo: PagePseudo, body: &str, dpi: f64) -> PageRule {
             }
             let at_name = body[start..i].trim().to_ascii_lowercase();
             if i < bytes.len() && bytes[i] == b'{' {
-                let mb_body = extract_braced_block(body, &mut i);
+                charge_rule()?;
+                let mb_body = extract_braced_block(body, &mut i, usize::MAX)?;
                 if let Some(pos) = parse_margin_box_pos(&at_name)
-                    && let Some(mb) = parse_margin_box_rule(pos, &mb_body, dpi)
+                    && let Some(mb) = parse_margin_box_rule(pos, mb_body, dpi)
                 {
                     rule.margin_boxes.push(mb);
                 }
@@ -1682,7 +1740,7 @@ fn parse_page_rule(pseudo: PagePseudo, body: &str, dpi: f64) -> PageRule {
         }
     }
 
-    rule
+    Ok(rule)
 }
 
 fn parse_margin_box_pos(at_name: &str) -> Option<MarginBoxPosition> {
@@ -1715,7 +1773,7 @@ fn parse_margin_box_rule(position: MarginBoxPosition, body: &str, dpi: f64) -> O
                 }
             }
             "font-family" => {
-                font_family = parse_font_families(&decl.value).into_iter().next();
+                font_family = parse_font_families(&decl.value).into_iter().next().map(Arc::from);
             }
             "color" => {
                 if let Some(c) = parse_color(&decl.value) {
@@ -1732,7 +1790,7 @@ fn parse_margin_box_rule(position: MarginBoxPosition, body: &str, dpi: f64) -> O
 
     Some(MarginBoxRule {
         position,
-        content,
+        content: content.into(),
         font_size,
         font_family,
         color,
@@ -1821,7 +1879,7 @@ fn parse_page_size(val: &str, dpi: f64) -> Option<PaperRect> {
     }
 }
 
-fn parse_font_face(body: &str) -> Option<FontFaceRule> {
+fn parse_font_face(body: &str, base: &BaseContext) -> Option<FontFaceRule> {
     let decls = parse_declarations(body);
     let mut family = None;
     let mut src_url = None;
@@ -1857,6 +1915,7 @@ fn parse_font_face(body: &str) -> Option<FontFaceRule> {
     }
 
     Some(FontFaceRule {
+        base: base.clone(),
         family: family?,
         src_url: src_url?,
         bold,

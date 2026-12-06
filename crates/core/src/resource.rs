@@ -2,7 +2,7 @@
 //!
 //! Enforces Section 7 of `design/SPEC.md`:
 //! - Local reads are confined to canonical `chroot` directory roots (empty denies all).
-//! - Symlinks, `..` traversal, and non-file targets are resolved and rejected before open.
+//! - Path resolution is handle-relative; reads check the opened file type and size.
 //! - Remote HTTP(S) fetching is disabled by default and requires both `enable_remote = true`
 //!   and a non-empty `allowed_remote_hosts` allowlist, rejecting private/loopback/link-local IPs.
 //! - `data:` URIs do not require remote opt-in but are subject to MIME and byte quotas.
@@ -10,10 +10,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, File, OpenOptions},
+};
 use url::Url;
 
 use crate::error::{PdfError, Result};
@@ -29,6 +33,24 @@ pub struct ResolvedResource {
     pub mime_type: Option<String>,
     /// Optional resolved source label for relative sub-resource resolution.
     pub resolved_path: Option<PathBuf>,
+}
+
+impl ResolvedResource {
+    /// Creates a payload from a custom resolver. Set `resolved_path` to an effective
+    /// local path or final URL when a stylesheet has relative dependencies.
+    ///
+    /// ```
+    /// use laravel_rust_pdf_core::ResolvedResource;
+    /// let css = ResolvedResource::new(b"p { color: red }".to_vec());
+    /// assert!(!css.bytes.is_empty());
+    /// ```
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            mime_type: None,
+            resolved_path: None,
+        }
+    }
 }
 
 /// Policy-checked provider for local files, stylesheets, images, and fonts.
@@ -80,12 +102,17 @@ impl ResourceBudget {
         Ok(())
     }
 
-    pub(crate) fn charge_decoded_image(&mut self, width: u32, height: u32) -> Result<()> {
+    pub(crate) fn charge_decoded_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        bytes_per_pixel: usize,
+    ) -> Result<()> {
         let pixels = (width as usize)
             .checked_mul(height as usize)
             .ok_or_else(|| PdfError::LimitExceeded("decoded image dimensions overflow".to_owned()))?;
         let bytes = pixels
-            .checked_mul(4)
+            .checked_mul(bytes_per_pixel)
             .ok_or_else(|| PdfError::LimitExceeded("decoded image byte count overflow".to_owned()))?;
         let next = self
             .decoded_image_bytes_used
@@ -218,8 +245,14 @@ impl ResourceResolver for MemoryResourceResolver {
                 "no remote HTTP fetcher configured for {trimmed:?}"
             )));
         }
-        let key = trimmed.trim_start_matches("./").trim_start_matches('/');
-        if let Some(bytes) = self.assets.get(trimmed).or_else(|| self.assets.get(key)) {
+        let candidate = resolve_local_candidate(trimmed, base);
+        let key = candidate.to_string_lossy();
+        let key = key.trim_start_matches("./").trim_start_matches('/');
+        if let Some(bytes) = self
+            .assets
+            .get(key)
+            .or_else(|| candidate.to_str().and_then(|path| self.assets.get(path)))
+        {
             if bytes.len() > options.limits.max_asset_bytes {
                 return Err(PdfError::LimitExceeded(format!(
                     "asset {trimmed:?} exceeds limit of {} bytes",
@@ -229,7 +262,7 @@ impl ResourceResolver for MemoryResourceResolver {
             return Ok(ResolvedResource {
                 bytes: bytes.clone(),
                 mime_type: guess_mime_from_name(trimmed),
-                resolved_path: None,
+                resolved_path: Some(candidate),
             });
         }
         // Fallback to confined local reads if chroot is configured
@@ -269,6 +302,47 @@ fn resolve_local_candidate(reference: &str, base: &BaseContext) -> PathBuf {
     }
 }
 
+/// Resolves a stylesheet's identity and the base directory for its dependencies.
+pub(crate) fn stylesheet_base(
+    reference: &str,
+    resolved: Option<&Path>,
+    base: &BaseContext,
+) -> (PathBuf, BaseContext) {
+    let source = resolved.and_then(Path::to_str).unwrap_or(reference);
+    let remote = if let Ok(url) = Url::parse(source) {
+        Some(url)
+    } else if let Some(protocol) = &base.protocol
+        && matches!(protocol.as_str(), "http://" | "https://")
+        && let Ok(url) = Url::parse(&format!(
+            "{protocol}{}{}",
+            base.host.as_deref().unwrap_or_default(),
+            base.path.as_deref().unwrap_or("/")
+        ))
+    {
+        url.join(source).ok()
+    } else {
+        None
+    };
+    if let Some(url) = remote
+        && matches!(url.scheme(), "http" | "https")
+        && let Some(host) = url.host_str()
+        && let Ok(directory) = url.join(".")
+    {
+        let mut next = base.clone();
+        next.protocol = Some(format!("{}://", url.scheme()));
+        next.host = Some(
+            url.port()
+                .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")),
+        );
+        next.path = Some(directory.path().to_owned());
+        return (PathBuf::from(url.as_str()), next);
+    }
+    let path = resolved.map_or_else(|| resolve_local_candidate(reference, base), Path::to_path_buf);
+    let mut next = base.clone();
+    next.path = path.parent().map(|p| p.to_string_lossy().into_owned());
+    (path, next)
+}
+
 /// Checks whether a candidate path resolves inside one of the canonical `chroot` roots,
 /// then reads up to `max_bytes` from it.
 ///
@@ -279,41 +353,79 @@ pub fn read_confined_file(
     chroot: &[PathBuf],
     max_bytes: usize,
 ) -> Result<ResolvedResource> {
-    let canonical = verify_confined_path(candidate, chroot)?;
-    let meta = fs::metadata(&canonical)?;
-    if !meta.is_file() {
+    let candidate = std::path::absolute(candidate)?;
+    for root in chroot {
+        let root = std::path::absolute(root)?;
+        let Ok(relative) = candidate.strip_prefix(&root) else {
+            continue;
+        };
+        let Ok(directory) = Dir::open_ambient_dir(&root, ambient_authority()) else {
+            continue;
+        };
+        match read_from_dir(&directory, relative, max_bytes) {
+            Ok(bytes) => {
+                return Ok(ResolvedResource {
+                    mime_type: guess_mime_from_path(&candidate),
+                    bytes,
+                    resolved_path: Some(candidate),
+                });
+            }
+            Err(PdfError::LimitExceeded(message)) => return Err(PdfError::LimitExceeded(message)),
+            Err(_) => continue,
+        }
+    }
+    Err(PdfError::ResourceDenied(format!(
+        "local resource {} is not a readable regular file inside chroot",
+        candidate.display()
+    )))
+}
+
+pub(crate) fn open_regular_file(directory: &Dir, relative: &Path) -> Result<(File, cap_std::fs::Metadata)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // Opening a FIFO for reading must not block before we can reject it.
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = directory.open_with(relative, &options)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(PdfError::ResourceDenied(format!(
             "path {} is not a regular file",
-            canonical.display()
+            relative.display()
         )));
     }
-    if meta.len() as usize > max_bytes {
-        return Err(PdfError::LimitExceeded(format!(
-            "file {} ({} bytes) exceeds limit of {max_bytes} bytes",
-            canonical.display(),
-            meta.len()
-        )));
-    }
+    Ok((file, metadata))
+}
 
-    let mut file = fs::File::open(&canonical)?;
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
-    let mut limited = (&mut file).take((max_bytes as u64).saturating_add(1));
-    limited.read_to_end(&mut buf)?;
-    if buf.len() > max_bytes {
+pub(crate) fn read_bounded_file(file: File, length: u64, max_bytes: usize) -> Result<Vec<u8>> {
+    if length > max_bytes as u64 {
         return Err(PdfError::LimitExceeded(format!(
-            "file {} exceeds limit of {max_bytes} bytes",
-            canonical.display()
+            "file ({length} bytes) exceeds limit of {max_bytes} bytes",
         )));
     }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(PdfError::LimitExceeded(format!(
+            "file exceeds limit of {max_bytes} bytes"
+        )));
+    }
+    Ok(bytes)
+}
 
-    Ok(ResolvedResource {
-        mime_type: guess_mime_from_path(&canonical),
-        bytes: buf,
-        resolved_path: Some(canonical),
-    })
+fn read_from_dir(directory: &Dir, relative: &Path, max_bytes: usize) -> Result<Vec<u8>> {
+    let (file, metadata) = open_regular_file(directory, relative)?;
+    read_bounded_file(file, metadata.len(), max_bytes)
 }
 
 /// Resolves symlinks and verifies that `candidate` lies within one of the canonical `chroot` roots.
+///
+/// This is only a path query, not authorization for a subsequent open.
+/// Use [`read_confined_file`] to open a resource safely.
 ///
 /// Compares path components directly rather than string prefixes so `/srv/app2` cannot
 /// match `/srv/app`.
@@ -361,6 +473,24 @@ fn path_is_within_root(target: &Path, root: &Path) -> bool {
 /// Validates a remote `http://` or `https://` URL against `options.enable_remote`,
 /// `options.allowed_remote_hosts`, allowed ports, and non-private resolved IP addresses.
 pub fn validate_remote_url(raw_url: &str, options: &EngineOptions) -> Result<Url> {
+    validate_remote_url_with_addresses(raw_url, options).map(|(url, _)| url)
+}
+
+/// Validates a remote URL and returns the checked addresses for a custom resolver.
+///
+/// Connect only to a returned address while preserving the original hostname for HTTP
+/// and TLS. Revalidate each redirect, enforce time and byte limits, and do not let an
+/// HTTP client resolve the hostname a second time.
+///
+/// ```
+/// use laravel_rust_pdf_core::{EngineOptions, validate_remote_url_with_addresses};
+/// let options = EngineOptions::default();
+/// assert!(validate_remote_url_with_addresses("https://example.invalid/", &options).is_err());
+/// ```
+pub fn validate_remote_url_with_addresses(
+    raw_url: &str,
+    options: &EngineOptions,
+) -> Result<(Url, Vec<SocketAddr>)> {
     if !options.enable_remote {
         return Err(PdfError::ResourceDenied(format!(
             "remote resource fetching is disabled for {raw_url:?}"
@@ -405,28 +535,26 @@ pub fn validate_remote_url(raw_url: &str, options: &EngineOptions) -> Result<Url
         )));
     }
 
-    // Reject literal private/loopback/link-local IPs immediately
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>()
-        && !is_public_ip(ip)
-    {
+    let addrs = (host.trim_matches(['[', ']']), port)
+        .to_socket_addrs()
+        .map_err(|_| PdfError::ResourceDenied(format!("remote host {host:?} could not be resolved")))?;
+    let mut validated = Vec::new();
+    for addr in addrs {
+        if !is_public_ip(addr.ip()) {
+            return Err(PdfError::ResourceDenied(format!(
+                "remote host {host:?} resolved to non-public address {}",
+                addr.ip()
+            )));
+        }
+        validated.push(addr);
+    }
+    if validated.is_empty() {
         return Err(PdfError::ResourceDenied(format!(
-            "non-public remote IP address {ip} is not allowed"
+            "remote host {host:?} returned no addresses"
         )));
     }
 
-    // Resolve hostname if possible and verify every returned address is public
-    if let Ok(addrs) = (host, port).to_socket_addrs() {
-        for addr in addrs {
-            if !is_public_ip(addr.ip()) {
-                return Err(PdfError::ResourceDenied(format!(
-                    "remote host {host:?} resolved to non-public address {}",
-                    addr.ip()
-                )));
-            }
-        }
-    }
-
-    Ok(parsed)
+    Ok((parsed, validated))
 }
 
 /// Returns `true` only for globally routable unicast IP addresses.

@@ -44,5 +44,6 @@ pub use options::{
 pub use paper::{Orientation, PaperRect, PaperSize, named_paper_rect};
 pub use resource::{
     LocalResourceResolver, MemoryResourceResolver, ResolvedResource, ResourceResolver, decode_data_uri,
-    is_public_ip, read_confined_file, validate_remote_url, verify_confined_path,
+    is_public_ip, read_confined_file, validate_remote_url, validate_remote_url_with_addresses,
+    verify_confined_path,
 };

@@ -8,4 +8,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
-- The package scaffold.
+- Framework-free HTML and CSS rendering to PDF 1.7, with a Laravel adapter for views, storage and HTTP responses.
+- Parser, drawing and output quotas, handle-confined resource reads and budgeted font and image loading.
+- Deterministic PDF extraction tests for embedded Unicode fonts, styled callouts and heading bookmarks.
+
+### Fixed
+
+- Resolve imports and font URLs relative to their stylesheets and preserve author stylesheet order.
+- Report invalid adapter configuration and use safe ASCII response filenames.

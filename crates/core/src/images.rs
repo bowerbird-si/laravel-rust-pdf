@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use image::ImageReader;
+use image::{DynamicImage, ImageDecoder, ImageReader};
 
 use crate::error::{PdfError, Result};
 use crate::resource::ResourceBudget;
@@ -47,18 +47,23 @@ pub(crate) fn decode_raster_image(bytes: &[u8], budget: &mut ResourceBudget) -> 
         }
     }
 
-    let (width, height) = reader
-        .into_dimensions()
+    let decoder = reader
+        .into_decoder()
         .map_err(|e| PdfError::Render(format!("invalid image header: {e}")))?;
+    let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 {
         return Err(PdfError::Render("image has zero width or height".to_owned()));
     }
 
-    // Charge decoded RGBA memory BEFORE decoding to block decompression bombs
-    budget.charge_decoded_image(width, height)?;
+    // Account for the native decoder output plus the RGBA conversion and split RGB/alpha buffers.
+    budget.charge_decoded_image(
+        width,
+        height,
+        usize::from(decoder.color_type().bytes_per_pixel()) + 8,
+    )?;
 
     // Decode fully to validate image integrity (and extract RGB/Alpha for PNG)
-    let img = image::load_from_memory_with_format(bytes, format)
+    let img = DynamicImage::from_decoder(decoder)
         .map_err(|e| PdfError::Render(format!("failed to decode {format:?} image: {e}")))?;
 
     let data = if format == image::ImageFormat::Jpeg {
@@ -97,4 +102,32 @@ pub(crate) fn decode_raster_image(bytes: &[u8], budget: &mut ResourceBudget) -> 
     };
 
     Ok(DecodedImage { width, height, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
+
+    use super::*;
+    use crate::options::ResourceLimits;
+
+    #[test]
+    fn sixteen_bit_rgba_charges_native_depth_and_conversion_buffers() -> Result<()> {
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(&[0; 32], 2, 2, ExtendedColorType::Rgba16)
+            .map_err(|error| PdfError::Render(error.to_string()))?;
+        let mut limits = ResourceLimits {
+            max_decoded_image_bytes: 63,
+            ..ResourceLimits::default()
+        };
+        let mut budget = ResourceBudget::new(limits.clone());
+        assert!(matches!(
+            decode_raster_image(&bytes, &mut budget),
+            Err(PdfError::LimitExceeded(_))
+        ));
+        limits.max_decoded_image_bytes = 64;
+        assert!(decode_raster_image(&bytes, &mut ResourceBudget::new(limits)).is_ok());
+        Ok(())
+    }
 }

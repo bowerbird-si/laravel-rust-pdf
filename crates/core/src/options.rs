@@ -59,16 +59,42 @@ impl MediaType {
 pub struct ResourceLimits {
     /// Maximum HTML input length in bytes. Default: 16 MiB.
     pub max_html_bytes: usize,
-    /// Maximum DOM element nesting depth. Default: 128.
+    /// Maximum DOM element nesting depth (hard ceiling: 256). Default: 128.
     pub max_nesting_depth: usize,
     /// Maximum number of output PDF pages. Default: 10,000.
     pub max_pages: usize,
     /// Maximum compressed size of any single asset in bytes. Default: 8 MiB.
     pub max_asset_bytes: usize,
-    /// Maximum aggregate decoded RGBA image memory across the document. Default: 64 MiB.
+    /// Maximum aggregate decoded image and conversion memory across the document. Default: 64 MiB.
     pub max_decoded_image_bytes: usize,
     /// Maximum number of external/local/data asset loads per document. Default: 128.
     pub max_asset_requests: usize,
+    /// HTML arena nodes, including parser-created nodes.
+    pub max_html_nodes: usize,
+    /// Attributes on an individual HTML element.
+    pub max_html_attributes: usize,
+    /// Combined bytes of HTML text and attribute names and values.
+    pub max_html_payload_bytes: usize,
+    /// Combined CSS source bytes across inline and external sheets.
+    pub max_css_bytes: usize,
+    /// Combined CSS rules across inline and external sheets.
+    pub max_css_rules: usize,
+    /// Nested CSS blocks, including nested media queries.
+    pub max_css_depth: usize,
+    /// XML nodes in one SVG.
+    pub max_svg_nodes: u32,
+    /// Maximum SVG intrinsic dimension in points or viewBox units.
+    pub max_svg_dim: u32,
+    /// Path operations in one SVG, across all shapes.
+    pub max_path_ops: usize,
+    /// Drawing operations in a document, including each placed SVG path operation.
+    pub max_draw_ops: usize,
+    /// Maximum laid-out text bytes, aggregate raw page stream bytes, and final PDF bytes.
+    pub max_output_bytes: usize,
+    /// Maximum total directory entries inspected across configured font directories.
+    pub max_font_dir_entries: usize,
+    /// Maximum aggregate bytes of configured directory fonts.
+    pub max_font_dir_bytes: usize,
 }
 
 impl Default for ResourceLimits {
@@ -80,6 +106,19 @@ impl Default for ResourceLimits {
             max_asset_bytes: 8 * 1024 * 1024,
             max_decoded_image_bytes: 64 * 1024 * 1024,
             max_asset_requests: 128,
+            max_html_nodes: 100_000,
+            max_html_attributes: 128,
+            max_html_payload_bytes: 16 * 1024 * 1024,
+            max_css_bytes: 16 * 1024 * 1024,
+            max_css_rules: 10_000,
+            max_css_depth: 32,
+            max_svg_nodes: 50_000,
+            max_svg_dim: 100_000,
+            max_path_ops: 100_000,
+            max_draw_ops: 500_000,
+            max_output_bytes: 64 * 1024 * 1024,
+            max_font_dir_entries: 128,
+            max_font_dir_bytes: 32 * 1024 * 1024,
         }
     }
 }

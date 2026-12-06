@@ -1930,10 +1930,12 @@ name = "laravel-rust-pdf-core"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "cap-std",
  "encoding_rs",
  "flate2",
  "html5ever",
  "image",
+ "libc",
  "pdf-writer",
  "read-fonts",
  "roxmltree",

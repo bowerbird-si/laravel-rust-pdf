@@ -34,6 +34,8 @@ This page maps each `barryvdh/laravel-dompdf` method and configuration option to
 - **Local files without `file://`:** `load_file` accepts plain confined local paths inside `chroot` without requiring an explicit `file://` prefix.
 - **Paper size `statement`:** Both `half-letter` and `statement` resolve to 396 × 612 pt (PHP falls back to Letter for `statement`). Non-zero-origin landscape rectangles rotate around the retained origin.
 - **Filename control characters:** `download` and `stream` reject control characters such as CR/LF (`\r`, `\n`) and NUL with `PdfError::InvalidFilename`, rather than percent-encoding them.
-- **Security defaults:** Empty `chroot` denies all local reads. Remote fetching requires both `enable_remote = true` and a non-empty `allowed_remote_hosts` allowlist, and blocks private, loopback, and link-local IP addresses.
+- **Security defaults:** Empty `chroot` denies all local resource reads. The built-in resolver does not fetch HTTP(S). Apps that need it supply a custom `ResourceResolver`, validate each URL with `validate_remote_url_with_addresses`, connect only to checked public addresses, and enforce time, redirect and byte limits.
+- **Configuration:** Legacy `DOMPDF_*` PHP defines are not read. Use `PdfConfig` or `PDF_*` environment settings. Use `Pdf::try_with_config` to validate configuration immediately.
+- **Font subsetting:** `enable_font_subsetting` is accepted but has no effect. Permitted TrueType fonts are embedded in full.
 - **Unsupported in v0.1:** `setEncryption` returns `PdfError::Unsupported`. Embedded PHP, PDF JavaScript, PDF/A mode, and `getDomPDF()` backend escape hatches are not provided.
 - **Standards extensions:** Supports CSS `@page` margin boxes with `counter(page)` and `counter(pages)`, inline `<svg>` vector painting, and opt-in heading-based PDF outlines (`set_outline(true)`).

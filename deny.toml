@@ -9,12 +9,32 @@ version = 2
 # CDLA-Permissive-2.0 covers the root certificate data (webpki-root-certs) the framework's HTTP client uses;
 # BSL-1.0 (Boost) covers xxhash-rust, which the Redis client uses.
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC",
-         "Unicode-3.0", "Zlib", "CC0-1.0", "MPL-2.0", "CDLA-Permissive-2.0", "BSL-1.0"]
+         "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0", "BSL-1.0"]
 confidence-threshold = 0.9
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Exact older versions required by the current dependency graph. These exceptions
+# apply only to duplicate-version warnings. Advisory and license checks still run.
+skip = [
+    { name = "getrandom", version = "=0.2.17" },
+    { name = "getrandom", version = "=0.3.4" },
+    { name = "io-lifetimes", version = "=2.0.4" },
+    { name = "jiff", version = "=0.2.46" },
+    { name = "jiff-core", version = "=0.1.8" },
+    { name = "jiff-tzdb", version = "=0.1.10" },
+    { name = "jiff-tzdb-platform", version = "=0.1.3" },
+    { name = "miniz_oxide", version = "=0.8.9" },
+    { name = "num-bigint", version = "=0.4.8" },
+    { name = "r-efi", version = "=5.3.0" },
+    { name = "rand_core", version = "=0.9.5" },
+    { name = "syn", version = "=2.0.119" },
+    { name = "tower-http", version = "=0.6.11" },
+    { name = "windows-link", version = "=0.2.1" },
+    { name = "windows-sys", version = "=0.52.0" },
+    { name = "windows-sys", version = "=0.61.2" },
+]
 
 [sources]
 unknown-registry = "deny"

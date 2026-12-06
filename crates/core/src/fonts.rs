@@ -8,15 +8,21 @@
 //!   with `/ToUnicode` CMaps so UTF-8 text remains selectable and extractable.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, Metadata},
+};
 
 use read_fonts::tables::os2::SelectionFlags;
-use read_fonts::types::NameId;
+use read_fonts::types::{NameId, Tag};
 use read_fonts::{FontRef, TableProvider};
 
-use crate::error::{Diagnostic, DiagnosticKind};
-use crate::options::FontRegistration;
+use crate::error::{Diagnostic, DiagnosticKind, PdfError, Result};
+use crate::options::{EngineOptions, FontRegistration};
+use crate::resource::{open_regular_file, read_bounded_file};
 
 /// Identifier of a font face used in laid-out runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -155,7 +161,7 @@ pub(crate) struct EmbeddedFont {
     pub(crate) postscript_name: String,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
-    pub(crate) data: Vec<u8>,
+    pub(crate) data: Arc<[u8]>,
     pub(crate) units_per_em: u16,
     pub(crate) ascender: i16,
     pub(crate) descender: i16,
@@ -199,9 +205,10 @@ impl FontRegistry {
         family: &str,
         bold: bool,
         italic: bool,
-        data: Vec<u8>,
+        data: impl Into<Arc<[u8]>>,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
+        let data = data.into();
         let Ok(font) = FontRef::new(&data) else {
             diagnostics.push(Diagnostic::new(
                 DiagnosticKind::Font,
@@ -210,16 +217,36 @@ impl FontRegistry {
             return;
         };
 
-        // Never embed a font whose OS/2 fsType forbids embedding (Restricted=0x0002 or Bitmap-only=0x0200).
-        if let Ok(os2) = font.os2() {
-            let fs_type = os2.fs_type();
-            if (fs_type & 0x000F) == 0x0002 || (fs_type & 0x0200) != 0 {
-                diagnostics.push(Diagnostic::new(
-                    DiagnosticKind::Font,
-                    format!("font {family:?} restricts embedding (OS/2 fsType)"),
-                ));
-                return;
-            }
+        // A table record can exist even if its offset or length is out of bounds.
+        let os2_record_count = font
+            .table_directory()
+            .table_records()
+            .iter()
+            .filter(|record| record.tag() == Tag::new(b"OS/2"))
+            .count();
+        let os2 = font.os2().ok();
+        let os2_valid = os2.as_ref().is_some_and(|table| {
+            table.version() <= 5
+                && font
+                    .table_data(Tag::new(b"OS/2"))
+                    .is_some_and(|data| data.len() >= table.us_upper_optical_point_size_byte_range().end)
+        });
+        if os2_record_count > 1 || (os2_record_count == 1 && !os2_valid) {
+            diagnostics.push(Diagnostic::new(
+                DiagnosticKind::Font,
+                format!("font {family:?} has an unreadable OS/2 table"),
+            ));
+            return;
+        }
+        if os2.as_ref().is_some_and(|table| {
+            let fs_type = table.fs_type();
+            (fs_type & (0x0002 | 0x0200)) != 0
+        }) {
+            diagnostics.push(Diagnostic::new(
+                DiagnosticKind::Font,
+                format!("font {family:?} restricts embedding (OS/2 fsType)"),
+            ));
+            return;
         }
 
         // Only TrueType outlines (`glyf`) are supported for CIDFontType2 /FontFile2
@@ -237,7 +264,6 @@ impl FontRegistry {
 
         let head = font.head().ok();
         let hhea = font.hhea().ok();
-        let os2 = font.os2().ok();
 
         let units_per_em = head.as_ref().map_or(1000, |h| h.units_per_em());
         let ascender = hhea.as_ref().map_or(800, |h| h.ascender().to_i16());
@@ -262,48 +288,31 @@ impl FontRegistry {
         });
     }
 
-    /// Scans a configured font directory for `.ttf` files and registers readable, embeddable faces.
-    pub(crate) fn scan_font_dir(&mut self, dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
-        let Ok(entries) = fs::read_dir(dir) else {
+    fn register_directory_face(&mut self, path: &Path, bytes: Arc<[u8]>, diagnostics: &mut Vec<Diagnostic>) {
+        let Ok(font) = FontRef::new(&bytes) else {
             return;
         };
-        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for path in paths {
-            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-                continue;
-            };
-            if !ext.eq_ignore_ascii_case("ttf") {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else {
-                continue;
-            };
-            let Ok(font) = FontRef::new(&bytes) else {
-                continue;
-            };
-            let family = read_name_string(&font, NameId::FAMILY_NAME).unwrap_or_else(|| {
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Unknown")
-                    .to_owned()
-            });
-            let (bold, italic) = font.os2().map_or((false, false), |os2| {
-                let sel = os2.fs_selection();
-                let is_bold = sel.contains(SelectionFlags::BOLD) || os2.us_weight_class() >= 600;
-                let is_italic = sel.contains(SelectionFlags::ITALIC) || sel.contains(SelectionFlags::OBLIQUE);
-                (is_bold, is_italic)
-            });
-            // Avoid duplicate family+weight+style registration
-            if self
-                .embedded
-                .iter()
-                .any(|f| f.family.eq_ignore_ascii_case(&family) && f.bold == bold && f.italic == italic)
-            {
-                continue;
-            }
-            self.register_raw(&family, bold, italic, bytes, diagnostics);
+        let family = read_name_string(&font, NameId::FAMILY_NAME).unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Unknown")
+                .to_owned()
+        });
+        let (bold, italic) = font.os2().map_or((false, false), |os2| {
+            let sel = os2.fs_selection();
+            let is_bold = sel.contains(SelectionFlags::BOLD) || os2.us_weight_class() >= 600;
+            let is_italic = sel.contains(SelectionFlags::ITALIC) || sel.contains(SelectionFlags::OBLIQUE);
+            (is_bold, is_italic)
+        });
+        // Avoid duplicate family+weight+style registration
+        if self
+            .embedded
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(&family) && f.bold == bold && f.italic == italic)
+        {
+            return;
         }
+        self.register_raw(&family, bold, italic, bytes, diagnostics);
     }
 
     /// Resolves a CSS font-family stack and style to a [`FontId`].
@@ -498,6 +507,107 @@ impl FontRegistry {
     }
 }
 
+/// Cache only font bytes, never per-document glyph-use state.
+#[derive(Default)]
+pub(crate) struct FontDirectoryCache(BTreeMap<PathBuf, (FileStamp, Arc<[u8]>)>);
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: cap_std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl FileStamp {
+    fn new(metadata: &Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use cap_std::fs::MetadataExt as _;
+        Some(Self {
+            size: metadata.len(),
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+        })
+    }
+}
+
+impl FontDirectoryCache {
+    pub(crate) fn register_fonts(
+        &mut self,
+        options: &EngineOptions,
+        fonts: &mut FontRegistry,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<()> {
+        let limits = &options.limits;
+        let mut entries_left = limits.max_font_dir_entries;
+        let mut bytes_left = limits.max_font_dir_bytes;
+        let old_cache = std::mem::take(&mut self.0);
+        for path in &options.font_dirs {
+            let Ok(dir) = Dir::open_ambient_dir(path, ambient_authority()) else {
+                continue;
+            };
+            let Ok(entries) = dir.entries() else {
+                continue;
+            };
+            let mut candidates = Vec::new();
+            for entry in entries {
+                entries_left = entries_left.checked_sub(1).ok_or_else(|| {
+                    PdfError::LimitExceeded("font directory entry count exceeded limit".to_owned())
+                })?;
+                if let Ok(entry) = entry {
+                    let name = PathBuf::from(entry.file_name());
+                    if name
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf"))
+                    {
+                        candidates.push(name);
+                    }
+                }
+            }
+            candidates.sort();
+            for name in candidates {
+                let key = path.join(&name);
+                let Ok((file, metadata)) = open_regular_file(&dir, &name) else {
+                    continue;
+                };
+                let stamp = FileStamp::new(&metadata);
+                let max_size = bytes_left.min(limits.max_asset_bytes);
+                if metadata.len() > max_size as u64 {
+                    return Err(PdfError::LimitExceeded(format!(
+                        "directory font {} exceeds byte limit",
+                        key.display()
+                    )));
+                }
+                let cached = old_cache
+                    .get(&key)
+                    .filter(|(previous, _)| Some(previous) == stamp.as_ref());
+                let bytes: Arc<[u8]> = if let Some((_, bytes)) = cached {
+                    Arc::clone(bytes)
+                } else {
+                    read_bounded_file(file, metadata.len(), max_size)?.into()
+                };
+                bytes_left = bytes_left.checked_sub(bytes.len()).ok_or_else(|| {
+                    PdfError::LimitExceeded("aggregate font directory bytes exceeded limit".to_owned())
+                })?;
+                if let Some(stamp) = stamp
+                    && stamp.size == bytes.len() as u64
+                {
+                    self.0.insert(key, (stamp, Arc::clone(&bytes)));
+                }
+                fonts.register_directory_face(&name, bytes, diagnostics);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn read_name_string(font: &FontRef<'_>, id: NameId) -> Option<String> {
     let name = font.name().ok()?;
     let data = name.string_data();
@@ -573,7 +683,13 @@ pub(crate) fn char_to_winansi(ch: char) -> Option<u8> {
     }
 }
 
-/// Standard Helvetica AFM advance widths (1/1000 em) for WinAnsi bytes.
+// Source: Adobe PostScript Core 14 AFMs (Core14_AFMs.zip), using WX advances in
+// 1/1000 em (Adobe Technical Note #5004, Adobe Font Metrics File Format
+// Specification v4.1). ISO 32000-1:2008 §9.6.2.2 defines the standard 14 fonts.
+// These compact WinAnsi tables approximate widths outside the covered subset.
+// https://www.adobe.com/devnet/font/pdfs/Core14_AFMs.zip
+// https://adobe-type-tools.github.io/font-tech-notes/pdfs/5004.AFM_Spec.pdf
+/// Helvetica advance widths and fallback estimates for WinAnsi bytes.
 fn helvetica_width(b: u8) -> f64 {
     match b {
         b' ' => 278.0,
@@ -611,7 +727,7 @@ fn helvetica_width(b: u8) -> f64 {
     }
 }
 
-/// Standard Times-Roman AFM advance widths (1/1000 em) for WinAnsi bytes.
+/// Times-Roman advance widths and fallback estimates for WinAnsi bytes.
 fn times_width(b: u8) -> f64 {
     match b {
         b' ' | b',' | b'.' | b';' => 250.0,

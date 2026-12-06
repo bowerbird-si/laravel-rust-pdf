@@ -151,6 +151,7 @@ impl PdfFactory {
 #[derive(Debug)]
 pub struct Pdf {
     doc: Document,
+    config_error: Option<String>,
     config: PdfConfig,
 }
 
@@ -167,17 +168,53 @@ impl Pdf {
     }
 
     /// Creates a fresh empty document configured from `config`.
+    ///
+    /// Invalid settings are reported when loading a file or rendering. Use
+    /// [`Pdf::try_with_config`] to check configuration immediately.
     pub fn with_config(config: PdfConfig) -> Self {
-        let opts = config.to_engine_options().unwrap_or_else(|_| {
-            let mut d = EngineOptions::default();
-            d.default_paper_size = PaperSize::named("a4");
-            d
-        });
-        let mut doc = Document::with_options(opts);
+        match config.to_engine_options() {
+            Ok(options) => Self::configured(config, options, None),
+            Err(error) => {
+                let message = match error {
+                    PdfError::InvalidConfig(message) => message,
+                    other => other.to_string(),
+                };
+                Self::configured(config, EngineOptions::default(), Some(message))
+            }
+        }
+    }
+
+    /// Creates a configured document, returning an error for invalid settings.
+    ///
+    /// This validates the Rust configuration that replaces PHP's published config file.
+    ///
+    /// ```
+    /// use laravel_rust_pdf::{Pdf, PdfConfig};
+    ///
+    /// let pdf = Pdf::try_with_config(PdfConfig::default()).expect("valid config");
+    /// assert_eq!(pdf.options().dpi, 96.0);
+    /// ```
+    pub fn try_with_config(config: PdfConfig) -> Result<Self> {
+        let options = config.to_engine_options()?;
+        Ok(Self::configured(config, options, None))
+    }
+
+    fn configured(config: PdfConfig, options: EngineOptions, config_error: Option<String>) -> Self {
+        let mut doc = Document::with_options(options);
         if let Some(ref public_path) = config.public_path {
             doc.set_base_path(public_path.to_string_lossy().into_owned());
         }
-        Self { doc, config }
+        Self {
+            doc,
+            config,
+            config_error,
+        }
+    }
+
+    fn check_config(&self) -> Result<()> {
+        self.config_error
+            .as_ref()
+            .map_or(Ok(()), |message| Err(PdfError::InvalidConfig(message.clone())))
     }
 
     /// Creates a fresh empty document using the active Laravel application's [`PdfConfig`].
@@ -250,6 +287,7 @@ impl Pdf {
 
     /// Replaces the document's source by loading a local file or permitted URL (`$pdf->loadFile($path)` in PHP).
     pub fn replace_file(&mut self, path: &str) -> Result<&mut Self> {
+        self.check_config()?;
         self.doc.load_file(path)?;
         Ok(self)
     }
@@ -455,6 +493,7 @@ impl Pdf {
 
     /// Explicitly lays out and renders the loaded document (`$pdf->render()` in PHP).
     pub fn render(&mut self) -> Result<&mut Self> {
+        self.check_config()?;
         self.doc.render()?;
         Ok(self)
     }
@@ -466,16 +505,19 @@ impl Pdf {
 
     /// Renders on demand and returns the raw PDF bytes (`$pdf->output()` in PHP).
     pub fn output(&mut self) -> Result<Vec<u8>> {
+        self.check_config()?;
         self.doc.output()
     }
 
     /// Renders on demand and returns the raw PDF bytes with explicit [`OutputOptions`].
     pub fn output_with_options(&mut self, output_options: OutputOptions) -> Result<Vec<u8>> {
+        self.check_config()?;
         self.doc.output_with_options(output_options)
     }
 
     /// Renders on demand and returns full [`RenderOutput`] metadata alongside PDF bytes.
     pub fn render_output(&mut self, output_options: OutputOptions) -> Result<RenderOutput> {
+        self.check_config()?;
         self.doc.render_output(output_options)
     }
 

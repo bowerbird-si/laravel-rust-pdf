@@ -63,4 +63,6 @@ let inline = pdf.stream(Some("invoice.pdf"))?;
 
 ## Security defaults
 
-Local file reads are denied until you configure `chroot` roots. Remote fetching is disabled by default and requires both `enable_remote = true` and a non-empty `allowed_remote_hosts` list, while blocking private, loopback, and link-local addresses. `ResourceLimits` bounds HTML size (16 MiB), DOM depth (128), page count (10,000), single asset size (8 MiB), decoded image memory (64 MiB), and asset requests (128).
+Local resource reads require configured `chroot` roots. The built-in resolver does not fetch HTTP(S). Use a custom `ResourceResolver` and `validate_remote_url_with_addresses` when you need remote assets. The validator requires `enable_remote = true`, an allowlisted hostname and public IP addresses. Bind each connection to a validated address and enforce timeout, redirect and byte limits.
+
+`ResourceLimits` bounds HTML and CSS parsing, SVG geometry, drawing operations, PDF bytes, image decoding and asset requests. The defaults include 16 MiB of source HTML, 128 nested elements, 10,000 pages, 8 MiB per asset, 64 MiB of decoded-image memory and 64 MiB of PDF output. Limit violations return `PdfError::LimitExceeded`.

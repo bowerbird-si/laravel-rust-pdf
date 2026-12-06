@@ -7,6 +7,8 @@ use std::io::Read;
 
 use flate2::read::ZlibDecoder;
 
+pub mod font;
+
 /// Parsed facts extracted from a rendered PDF 1.7 byte buffer.
 #[derive(Debug)]
 pub struct PdfFacts {
@@ -22,8 +24,21 @@ pub struct PdfFacts {
     pub annotation_urls: Vec<String>,
     pub internal_goto_count: usize,
     pub outline_titles: Vec<String>,
+    pub page_graphics: Vec<Vec<String>>,
+    pub outlines: Vec<OutlineFact>,
     pub embedded_font_with_unicode: bool,
     pub has_uncompressed_content_stream: bool,
+}
+
+#[derive(Debug)]
+pub struct OutlineFact {
+    pub title: String,
+    pub parent_title: Option<String>,
+    pub first_child_title: Option<String>,
+    pub next_title: Option<String>,
+    pub dest_page: Option<usize>,
+    pub dest_position: Option<[f64; 2]>,
+    pub is_root_child: bool,
 }
 
 impl PdfFacts {
@@ -50,6 +65,7 @@ impl PdfFacts {
         let mut page_texts = Vec::with_capacity(page_count);
         let mut page_text_positions = Vec::with_capacity(page_count);
         let mut page_rgb_colors = Vec::with_capacity(page_count);
+        let mut page_graphics = Vec::with_capacity(page_count);
         let mut image_count = 0usize;
         let mut annotation_urls = Vec::new();
         let mut internal_goto_count = 0usize;
@@ -69,6 +85,7 @@ impl PdfFacts {
             let mut text_out = String::new();
             let mut positions = Vec::new();
             let mut colors = Vec::new();
+            let mut graphics = Vec::new();
             if let Some(cid) = extract_ref(&page_obj.dict, "/Contents")
                 && let Some(cobj) = objects.get(&cid)
             {
@@ -77,6 +94,11 @@ impl PdfFacts {
                     has_uncompressed_content_stream = true;
                 }
                 let raw_stream = cobj.decoded_stream();
+                graphics.extend(String::from_utf8_lossy(&raw_stream).lines().filter_map(|line| {
+                    let operator = line.split_ascii_whitespace().next_back()?;
+                    matches!(operator, "re" | "rg" | "RG" | "w" | "m" | "l" | "f" | "S")
+                        .then(|| line.trim().to_owned())
+                }));
                 parse_content_stream(
                     &raw_stream,
                     mb,
@@ -91,6 +113,7 @@ impl PdfFacts {
             page_texts.push(collapse_ws(&text_out));
             page_text_positions.push(positions);
             page_rgb_colors.push(colors);
+            page_graphics.push(graphics);
 
             // Inspect page annotations
             for aid in extract_ref_array(&page_obj.dict, "/Annots") {
@@ -105,16 +128,48 @@ impl PdfFacts {
             }
         }
 
-        // Collect outline item titles
-        let mut outline_titles = Vec::new();
-        for obj in objects.values() {
-            if obj.dict.contains("/Title")
-                && obj.dict.contains("/Parent")
-                && let Some(t) = extract_pdf_string(&obj.dict, "/Title")
-            {
-                outline_titles.push(t);
-            }
-        }
+        let outline_root = objects
+            .values()
+            .find(|obj| obj.dict.contains("/Type /Catalog"))
+            .and_then(|obj| extract_ref(&obj.dict, "/Outlines"));
+        let titles: BTreeMap<_, _> = objects
+            .iter()
+            .filter(|(_, obj)| obj.dict.contains("/Parent"))
+            .filter_map(|(&id, obj)| Some((id, extract_pdf_string(&obj.dict, "/Title")?)))
+            .collect();
+        let outline_titles = titles.values().cloned().collect();
+        let outlines = titles
+            .iter()
+            .map(|(id, title)| {
+                let dict = &objects[id].dict;
+                let name = |key| extract_ref(dict, key).and_then(|r| titles.get(&r).cloned());
+                let parent = extract_ref(dict, "/Parent");
+                let mut dest_parts = dict.split_once("/Dest").and_then(|(_, tail)| {
+                    let (_, array) = tail.split_once('[')?;
+                    Some(array.split_once(']')?.0.split_ascii_whitespace())
+                });
+                let dest = dest_parts.as_mut().and_then(|parts| {
+                    let target = parts.next()?.parse::<i32>().ok()?;
+                    if parts.next()? != "0" || parts.next()? != "R" || parts.next()? != "/XYZ" {
+                        return None;
+                    }
+                    let x = parts.next()?.parse::<f64>().ok()?;
+                    let y = parts.next()?.parse::<f64>().ok()?;
+                    Some((target, [x, y]))
+                });
+                OutlineFact {
+                    title: title.clone(),
+                    parent_title: name("/Parent"),
+                    first_child_title: name("/First"),
+                    next_title: name("/Next"),
+                    dest_page: dest
+                        .and_then(|(id, _)| page_ids.iter().position(|&i| i == id))
+                        .map(|p| p + 1),
+                    dest_position: dest.map(|(_, pos)| pos),
+                    is_root_child: parent.is_some() && parent == outline_root,
+                }
+            })
+            .collect();
 
         Self {
             header_valid,
@@ -129,6 +184,8 @@ impl PdfFacts {
             annotation_urls,
             internal_goto_count,
             outline_titles,
+            page_graphics,
+            outlines,
             embedded_font_with_unicode,
             has_uncompressed_content_stream,
         }

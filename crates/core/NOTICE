@@ -6,6 +6,13 @@ It contains no code from barryvdh/laravel-dompdf (MIT), dompdf/dompdf (LGPL-2.1+
 dompdf/php-font-lib (LGPL-2.1+), or dompdf/php-svg-lib (LGPL-3.0+).
 The upstream wrapper's MIT notice follows for credit.
 
+The built-in Type 1 layout widths use the public Adobe PostScript Core 14 AFMs
+(Core14_AFMs.zip), documented in Adobe Technical Note #5004, Adobe Font Metrics
+File Format Specification v4.1. ISO 32000-1:2008 §9.6.2.2 identifies the standard
+14 PDF fonts. The renderer uses a subset and fallback estimates, not font programs.
+https://www.adobe.com/devnet/font/pdfs/Core14_AFMs.zip
+https://adobe-type-tools.github.io/font-tech-notes/pdfs/5004.AFM_Spec.pdf
+
 --------------------------------------------------------------------------------
 barryvdh/laravel-dompdf v3.1.2
 https://github.com/barryvdh/laravel-dompdf

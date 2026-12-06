@@ -129,7 +129,7 @@ fn ascii_fallback(input: &str) -> String {
             }
         }
     }
-    if out.is_empty() || out.trim().is_empty() {
+    if matches!(out.trim(), "" | "." | "..") {
         "document.pdf".to_owned()
     } else {
         out

@@ -228,7 +228,7 @@ tests = [
 
 [[ability]]
 id = "config"
-upstream = "Published config, default options, public path and legacy defines"
+upstream = "Published config, default options and public path"
 status = "covered"
 core = true
 tests = [
@@ -236,6 +236,20 @@ tests = [
     "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
     "crates/laravel-rust-pdf/tests/security_and_extensions.rs::service_provider_boots_with_default_config",
 ]
+
+[[ability]]
+id = "legacy-config-defines"
+upstream = "Legacy DOMPDF_* PHP defines"
+status = "diverged"
+core = false
+reason = "Rust reads typed PdfConfig and PDF_* environment settings. It does not interpret legacy PHP constants or defines maps."
+
+[[ability]]
+id = "font-subsetting"
+upstream = "enable_font_subsetting"
+status = "diverged"
+core = false
+reason = "The option is accepted for compatibility but is a no-op. Embeddable TrueType fonts are included in full."
 
 [[ability]]
 id = "chroot"
@@ -249,9 +263,10 @@ tests = [
 
 [[ability]]
 id = "remote-policy"
-upstream = "Remote resource opt-in and host allowlist"
-status = "covered"
+upstream = "Remote HTTP(S) fetch opt-in and host allowlist"
+status = "diverged"
 core = true
+reason = "The built-in resolver never fetches HTTP(S). Opt-in validates scheme, host, port and public addresses, but permitted fetches need a custom ResourceResolver that pins checked addresses and enforces redirect, timeout and byte limits."
 tests = [
     "conformance/cases/adapter.json#remote-disabled",
     "crates/laravel-rust-pdf/tests/security_and_extensions.rs::remote_policy_enforces_opt_in_allowlist_ports_and_public_ips",
@@ -295,6 +310,7 @@ status = "covered"
 core = true
 tests = [
     "conformance/cases/html.json#utf8-accents",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::non_winansi_text_uses_embedded_font_and_survives_pdf_extraction",
     "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
 ]
 

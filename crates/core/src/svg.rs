@@ -5,18 +5,20 @@
 //! basic shapes, paths, groups, transforms, fills, and strokes into PDF vector
 //! drawing primitives.
 
-use roxmltree::{Document as XmlDocument, Node};
+use roxmltree::{Document as XmlDocument, Node, ParsingOptions};
 
 use crate::css::{Color, parse_color};
 use crate::error::{PdfError, Result};
+use crate::options::ResourceLimits;
 
 /// Parsed SVG vector graphic ready to paint into a PDF content stream.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ParsedSvg {
     pub(crate) width_pt: f64,
     pub(crate) height_pt: f64,
     pub(crate) view_box: [f64; 4],
     pub(crate) commands: Vec<SvgDrawCmd>,
+    pub(crate) path_ops: usize,
 }
 
 /// 2D affine matrix `[a, b, c, d, e, f]` in SVG coordinates.
@@ -81,11 +83,28 @@ impl Default for SvgPaintState {
 }
 
 /// Parses an SVG XML document into [`ParsedSvg`] vector commands.
-pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64) -> Result<ParsedSvg> {
+pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64, limits: &ResourceLimits) -> Result<ParsedSvg> {
+    if xml_bytes.len() > limits.max_asset_bytes {
+        return Err(PdfError::LimitExceeded(
+            "SVG input bytes exceeded limit".to_owned(),
+        ));
+    }
     let xml = std::str::from_utf8(xml_bytes)
         .map_err(|e| PdfError::Render(format!("SVG is not valid UTF-8: {e}")))?;
 
-    let doc = XmlDocument::parse(xml).map_err(|e| PdfError::Render(format!("invalid SVG XML: {e}")))?;
+    let doc = XmlDocument::parse_with_options(
+        xml,
+        ParsingOptions {
+            nodes_limit: limits.max_svg_nodes,
+            ..ParsingOptions::default()
+        },
+    )
+    .map_err(|e| match e {
+        roxmltree::Error::NodesLimitReached => {
+            PdfError::LimitExceeded("SVG XML node count exceeded limit".to_owned())
+        }
+        _ => PdfError::Render(format!("invalid SVG XML: {e}")),
+    })?;
 
     let root = doc.root_element();
     if !root.tag_name().name().eq_ignore_ascii_case("svg") {
@@ -96,7 +115,8 @@ pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64) -> Result<ParsedSvg> {
     let view_box_attr = root
         .attribute("viewBox")
         .or_else(|| root.attribute("viewbox"))
-        .and_then(parse_view_box);
+        .map(parse_view_box)
+        .transpose()?;
 
     let attr_w = root
         .attribute("width")
@@ -122,18 +142,45 @@ pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64) -> Result<ParsedSvg> {
         (None, None, None) => (300.0 * px_to_pt, 150.0 * px_to_pt, [0.0, 0.0, 300.0, 150.0]),
     };
 
-    if width_pt <= 0.0 || height_pt <= 0.0 || view_box[2] <= 0.0 || view_box[3] <= 0.0 {
-        return Err(PdfError::Render("SVG has non-positive dimensions".to_owned()));
+    let max_dim = f64::from(limits.max_svg_dim);
+    if ![width_pt, height_pt, view_box[2], view_box[3]]
+        .into_iter()
+        .all(|dimension| dimension.is_finite() && dimension > 0.0 && dimension <= max_dim)
+        || !view_box[..2].iter().all(|origin| origin.abs() <= max_dim)
+    {
+        return Err(PdfError::LimitExceeded(
+            "SVG dimensions or viewBox outside allowed bounds".to_owned(),
+        ));
+    }
+
+    // Validate the entire XML tree, even branches unsupported by the painter.
+    let max_depth = limits.max_nesting_depth.min(64);
+    let mut walk = vec![doc.root().children()];
+    while let Some(children) = walk.last_mut() {
+        if let Some(node) = children.next() {
+            if node.is_element() {
+                if walk.len() > max_depth {
+                    return Err(PdfError::LimitExceeded(
+                        "SVG XML nesting depth exceeded limit".to_owned(),
+                    ));
+                }
+                walk.push(node.children());
+            }
+        } else {
+            walk.pop();
+        }
     }
 
     let mut commands = Vec::new();
-    walk_svg_node(root, SvgPaintState::default(), &mut commands, 0)?;
+    let mut remaining = limits.max_path_ops;
+    walk_svg_node(root, SvgPaintState::default(), &mut commands, &mut remaining)?;
 
     Ok(ParsedSvg {
         width_pt,
         height_pt,
         view_box,
         commands,
+        path_ops: limits.max_path_ops - remaining,
     })
 }
 
@@ -141,13 +188,8 @@ fn walk_svg_node(
     node: Node<'_, '_>,
     inherited: SvgPaintState,
     commands: &mut Vec<SvgDrawCmd>,
-    depth: usize,
+    remaining: &mut usize,
 ) -> Result<()> {
-    if depth > 64 {
-        return Err(PdfError::LimitExceeded(
-            "SVG element nesting depth exceeded limit".to_owned(),
-        ));
-    }
     if !node.is_element() {
         return Ok(());
     }
@@ -165,7 +207,7 @@ fn walk_svg_node(
     match tag.as_str() {
         "svg" | "g" | "a" => {
             for child in node.children() {
-                walk_svg_node(child, state, commands, depth + 1)?;
+                walk_svg_node(child, state, commands, remaining)?;
             }
         }
         "rect" => {
@@ -181,7 +223,7 @@ fn walk_svg_node(
                     PathOp::LineTo(x, y + h),
                     PathOp::Close,
                 ];
-                push_shape(state, ops, commands);
+                push_shape(state, ops, commands, remaining)?;
             }
         }
         "circle" => {
@@ -189,7 +231,7 @@ fn walk_svg_node(
             let cy = attr_f64(node, "cy").unwrap_or(0.0);
             let r = attr_f64(node, "r").unwrap_or(0.0);
             if r > 0.0 {
-                push_shape(state, ellipse_ops(cx, cy, r, r), commands);
+                push_shape(state, ellipse_ops(cx, cy, r, r), commands, remaining)?;
             }
         }
         "ellipse" => {
@@ -198,7 +240,7 @@ fn walk_svg_node(
             let rx = attr_f64(node, "rx").unwrap_or(0.0);
             let ry = attr_f64(node, "ry").unwrap_or(0.0);
             if rx > 0.0 && ry > 0.0 {
-                push_shape(state, ellipse_ops(cx, cy, rx, ry), commands);
+                push_shape(state, ellipse_ops(cx, cy, rx, ry), commands, remaining)?;
             }
         }
         "line" => {
@@ -212,11 +254,15 @@ fn walk_svg_node(
                 line_state,
                 vec![PathOp::MoveTo(x1, y1), PathOp::LineTo(x2, y2)],
                 commands,
-            );
+                remaining,
+            )?;
         }
         "polyline" | "polygon" => {
             if let Some(pts_str) = node.attribute("points") {
-                let nums = parse_number_list(pts_str);
+                let nums = parse_number_list(pts_str, remaining.saturating_mul(2).saturating_add(2));
+                if nums.len() / 2 > *remaining {
+                    return Err(path_limit());
+                }
                 if nums.len() >= 4 {
                     let mut ops = Vec::new();
                     ops.push(PathOp::MoveTo(nums[0], nums[1]));
@@ -226,15 +272,15 @@ fn walk_svg_node(
                     if tag == "polygon" {
                         ops.push(PathOp::Close);
                     }
-                    push_shape(state, ops, commands);
+                    push_shape(state, ops, commands, remaining)?;
                 }
             }
         }
         "path" => {
             if let Some(d) = node.attribute("d") {
-                let ops = parse_svg_path(d);
+                let ops = parse_svg_path(d, *remaining)?;
                 if !ops.is_empty() {
-                    push_shape(state, ops, commands);
+                    push_shape(state, ops, commands, remaining)?;
                 }
             }
         }
@@ -244,7 +290,17 @@ fn walk_svg_node(
     Ok(())
 }
 
-fn push_shape(state: SvgPaintState, ops: Vec<PathOp>, commands: &mut Vec<SvgDrawCmd>) {
+fn path_limit() -> PdfError {
+    PdfError::LimitExceeded("SVG path operation count exceeded limit".to_owned())
+}
+
+fn push_shape(
+    state: SvgPaintState,
+    ops: Vec<PathOp>,
+    commands: &mut Vec<SvgDrawCmd>,
+    remaining: &mut usize,
+) -> Result<()> {
+    *remaining = remaining.checked_sub(ops.len()).ok_or_else(path_limit)?;
     if state.fill.is_some() || (state.stroke.is_some() && state.stroke_width > 0.0) {
         commands.push(SvgDrawCmd {
             transform: state.transform,
@@ -254,6 +310,7 @@ fn push_shape(state: SvgPaintState, ops: Vec<PathOp>, commands: &mut Vec<SvgDraw
             stroke_width: state.stroke_width,
         });
     }
+    Ok(())
 }
 
 fn ellipse_ops(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<PathOp> {
@@ -333,48 +390,33 @@ fn attr_f64(node: Node<'_, '_>, name: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-fn parse_view_box(s: &str) -> Option<[f64; 4]> {
-    let nums = parse_number_list(s);
-    if nums.len() == 4 {
-        Some([nums[0], nums[1], nums[2], nums[3]])
-    } else {
-        None
+fn parse_view_box(s: &str) -> Result<[f64; 4]> {
+    let invalid = || PdfError::LimitExceeded("invalid SVG viewBox dimensions".to_owned());
+    let mut i = 0;
+    let mut values = [0.0; 4];
+    for value in &mut values {
+        *value = next_num(s, &mut i).ok_or_else(invalid)?;
     }
+    if !s[i..].trim().is_empty() {
+        return Err(invalid());
+    }
+    Ok(values)
 }
 
 fn parse_svg_length(s: &str, px_to_pt: f64) -> Option<f64> {
     let t = s.trim();
     if let Some(n) = t.strip_suffix("pt") {
-        n.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+        n.trim().parse::<f64>().ok()
     } else if let Some(n) = t.strip_suffix("px") {
-        n.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v * px_to_pt)
+        n.trim().parse::<f64>().ok().map(|v| v * px_to_pt)
     } else if let Some(n) = t.strip_suffix("in") {
-        n.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v * 72.0)
+        n.trim().parse::<f64>().ok().map(|v| v * 72.0)
     } else if let Some(n) = t.strip_suffix("cm") {
-        n.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v * 72.0 / 2.54)
+        n.trim().parse::<f64>().ok().map(|v| v * 72.0 / 2.54)
     } else if let Some(n) = t.strip_suffix("mm") {
-        n.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v * 72.0 / 25.4)
+        n.trim().parse::<f64>().ok().map(|v| v * 72.0 / 25.4)
     } else {
-        t.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v * px_to_pt)
+        t.parse::<f64>().ok().map(|v| v * px_to_pt)
     }
 }
 
@@ -387,7 +429,7 @@ fn parse_transform(input: &str) -> Transform2D {
         let Some(close) = after_open.find(')') else {
             break;
         };
-        let args = parse_number_list(&after_open[..close]);
+        let args = parse_number_list(&after_open[..close], 7);
         let next = match name.as_str() {
             "translate" if !args.is_empty() => {
                 let tx = args[0];
@@ -424,11 +466,11 @@ fn parse_transform(input: &str) -> Transform2D {
     acc
 }
 
-fn parse_number_list(s: &str) -> Vec<f64> {
+fn parse_number_list(s: &str, max_numbers: usize) -> Vec<f64> {
     let mut out = Vec::new();
     let bytes = s.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
+    while i < bytes.len() && out.len() < max_numbers {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
             i += 1;
         }
@@ -469,8 +511,15 @@ fn parse_number_list(s: &str) -> Vec<f64> {
     out
 }
 
-fn parse_svg_path(d: &str) -> Vec<PathOp> {
+fn parse_svg_path(d: &str, max_ops: usize) -> Result<Vec<PathOp>> {
     let mut ops = Vec::new();
+    let mut emit = |op| {
+        if ops.len() >= max_ops {
+            return Err(path_limit());
+        }
+        ops.push(op);
+        Ok(())
+    };
     let bytes = d.as_bytes();
     let mut i = 0;
     let mut cx = 0.0_f64;
@@ -487,6 +536,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
         if i >= bytes.len() {
             break;
         }
+        let start = i;
         if bytes[i].is_ascii_alphabetic() {
             cmd = bytes[i];
             i += 1;
@@ -494,7 +544,10 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
 
         match cmd {
             b'Z' | b'z' => {
-                ops.push(PathOp::Close);
+                if i == start {
+                    break;
+                }
+                emit(PathOp::Close)?;
                 cx = sx;
                 cy = sy;
                 last_ctrl = None;
@@ -502,7 +555,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
             b'M' | b'm' => {
                 if let (Some(x), Some(y)) = (next_num(d, &mut i), next_num(d, &mut i)) {
                     let (nx, ny) = if cmd == b'm' { (cx + x, cy + y) } else { (x, y) };
-                    ops.push(PathOp::MoveTo(nx, ny));
+                    emit(PathOp::MoveTo(nx, ny))?;
                     cx = nx;
                     cy = ny;
                     sx = nx;
@@ -516,7 +569,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
             b'L' | b'l' => {
                 if let (Some(x), Some(y)) = (next_num(d, &mut i), next_num(d, &mut i)) {
                     let (nx, ny) = if cmd == b'l' { (cx + x, cy + y) } else { (x, y) };
-                    ops.push(PathOp::LineTo(nx, ny));
+                    emit(PathOp::LineTo(nx, ny))?;
                     cx = nx;
                     cy = ny;
                     last_ctrl = None;
@@ -527,7 +580,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
             b'H' | b'h' => {
                 if let Some(x) = next_num(d, &mut i) {
                     let nx = if cmd == b'h' { cx + x } else { x };
-                    ops.push(PathOp::LineTo(nx, cy));
+                    emit(PathOp::LineTo(nx, cy))?;
                     cx = nx;
                     last_ctrl = None;
                 } else {
@@ -537,7 +590,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
             b'V' | b'v' => {
                 if let Some(y) = next_num(d, &mut i) {
                     let ny = if cmd == b'v' { cy + y } else { y };
-                    ops.push(PathOp::LineTo(cx, ny));
+                    emit(PathOp::LineTo(cx, ny))?;
                     cy = ny;
                     last_ctrl = None;
                 } else {
@@ -558,7 +611,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
                     } else {
                         (x1, y1, x2, y2, x, y)
                     };
-                    ops.push(PathOp::CubicTo(ax1, ay1, ax2, ay2, ax, ay));
+                    emit(PathOp::CubicTo(ax1, ay1, ax2, ay2, ax, ay))?;
                     last_ctrl = Some((ax2, ay2));
                     cx = ax;
                     cy = ay;
@@ -582,7 +635,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
                     } else {
                         (x2, y2, x, y)
                     };
-                    ops.push(PathOp::CubicTo(ax1, ay1, ax2, ay2, ax, ay));
+                    emit(PathOp::CubicTo(ax1, ay1, ax2, ay2, ax, ay))?;
                     last_ctrl = Some((ax2, ay2));
                     cx = ax;
                     cy = ay;
@@ -607,7 +660,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
                     let c1y = cy + (2.0 / 3.0) * (qy - cy);
                     let c2x = ax + (2.0 / 3.0) * (qx - ax);
                     let c2y = ay + (2.0 / 3.0) * (qy - ay);
-                    ops.push(PathOp::CubicTo(c1x, c1y, c2x, c2y, ax, ay));
+                    emit(PathOp::CubicTo(c1x, c1y, c2x, c2y, ax, ay))?;
                     last_ctrl = Some((qx, qy));
                     cx = ax;
                     cy = ay;
@@ -626,7 +679,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
                     let c1y = cy + (2.0 / 3.0) * (qy - cy);
                     let c2x = ax + (2.0 / 3.0) * (qx - ax);
                     let c2y = ay + (2.0 / 3.0) * (qy - ay);
-                    ops.push(PathOp::CubicTo(c1x, c1y, c2x, c2y, ax, ay));
+                    emit(PathOp::CubicTo(c1x, c1y, c2x, c2y, ax, ay))?;
                     last_ctrl = Some((qx, qy));
                     cx = ax;
                     cy = ay;
@@ -646,7 +699,7 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
                     next_num(d, &mut i),
                 ) {
                     let (ax, ay) = if cmd == b'a' { (cx + x, cy + y) } else { (x, y) };
-                    ops.push(PathOp::LineTo(ax, ay));
+                    emit(PathOp::LineTo(ax, ay))?;
                     cx = ax;
                     cy = ay;
                     last_ctrl = None;
@@ -656,8 +709,11 @@ fn parse_svg_path(d: &str) -> Vec<PathOp> {
             }
             _ => break,
         }
+        if i <= start {
+            break;
+        }
     }
-    ops
+    Ok(ops)
 }
 
 fn next_num(s: &str, i: &mut usize) -> Option<f64> {

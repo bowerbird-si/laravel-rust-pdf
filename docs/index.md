@@ -1,6 +1,8 @@
 # laravel-rust-pdf
 
-Rust port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dompdf) that renders HTML5 and CSS documents to ISO 32000-1 PDF 1.7 in pure Rust for Laravel for Rust. Community package, not affiliated with Laravel.
+Rust port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dompdf) that renders HTML5 and CSS to PDF 1.7 for Laravel for Rust. Community package, not affiliated with Laravel.
+
+`laravel-rust-pdf-core` implements the renderer in Rust without Laravel. The adapter depends on `laravel-rust` and its normal dependency tree.
 
 | If you want to… | Read |
 | --- | --- |

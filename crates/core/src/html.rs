@@ -4,15 +4,15 @@
 //! byte and nesting-depth quotas and extracts document metadata and stylesheets.
 
 use std::borrow::Cow;
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 
 use encoding_rs::Encoding;
 use html5ever::interface::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
-use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document};
+use html5ever::{Attribute, ParseOpts, QualName, parse_document};
 
 use crate::error::{PdfError, Result};
-use crate::options::DocumentInfo;
+use crate::options::{DocumentInfo, ResourceLimits};
 
 /// Arena index of a DOM node.
 pub(crate) type NodeId = usize;
@@ -37,6 +37,12 @@ pub(crate) struct DomNode {
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
     pub(crate) kind: NodeKind,
+}
+
+/// Author stylesheets in document order.
+pub(crate) enum AuthorSheet {
+    Inline(String),
+    Linked(String),
 }
 
 /// Arena-allocated HTML5 DOM tree.
@@ -170,10 +176,9 @@ impl DomTree {
     }
 
     /// Extracts `<title>` and `<meta>` metadata, `<style>` text, and `<link rel="stylesheet">` hrefs.
-    pub(crate) fn extract_head_assets(&self) -> (DocumentInfo, Vec<String>, Vec<String>) {
+    pub(crate) fn extract_head_assets(&self) -> (DocumentInfo, Vec<AuthorSheet>) {
         let mut info = DocumentInfo::default();
-        let mut inline_styles = Vec::new();
-        let mut linked_styles = Vec::new();
+        let mut styles = Vec::new();
         let mut seen_title = false;
 
         let mut stack = vec![self.root()];
@@ -202,7 +207,7 @@ impl DomTree {
                         }
                     }
                     "style" => {
-                        inline_styles.push(self.text_content(id));
+                        styles.push(AuthorSheet::Inline(self.text_content(id)));
                     }
                     "link" => {
                         let is_stylesheet = self.attr(id, "rel").is_some_and(|r| {
@@ -212,7 +217,7 @@ impl DomTree {
                         if is_stylesheet && let Some(href) = self.attr(id, "href") {
                             let h = href.trim();
                             if !h.is_empty() {
-                                linked_styles.push(h.to_owned());
+                                styles.push(AuthorSheet::Linked(h.to_owned()));
                             }
                         }
                     }
@@ -225,7 +230,7 @@ impl DomTree {
             }
         }
 
-        (info, inline_styles, linked_styles)
+        (info, styles)
     }
 
     /// Finds the `<body>` element if present, otherwise returns the document root.
@@ -264,65 +269,89 @@ pub(crate) fn preprocess_html(html: &str, convert_entities: bool) -> Cow<'_, str
 }
 
 /// Parses an HTML5 string into a [`DomTree`], enforcing byte and nesting depth limits.
-pub(crate) fn parse_html(
-    html: &str,
-    max_html_bytes: usize,
-    max_nesting_depth: usize,
-    convert_entities: bool,
-) -> Result<DomTree> {
-    if html.len() > max_html_bytes {
+pub(crate) fn parse_html(html: &str, limits: &ResourceLimits, convert_entities: bool) -> Result<DomTree> {
+    if html.len() > limits.max_html_bytes {
         return Err(PdfError::LimitExceeded(format!(
-            "HTML input size ({} bytes) exceeds limit of {max_html_bytes} bytes",
-            html.len()
+            "HTML input size ({} bytes) exceeds limit of {} bytes",
+            html.len(),
+            limits.max_html_bytes
         )));
     }
     let prepared = preprocess_html(html, convert_entities);
-    let sink = ArenaSink::new();
-    let tree = parse_document(sink, ParseOpts::default()).one(prepared.as_ref());
-    tree.check_depth(max_nesting_depth)?;
+    let mut parser = parse_document(ArenaSink::new(limits), ParseOpts::default());
+    // TreeSink callbacks are infallible. Feed bounded chunks so a quota failure
+    // terminates parsing shortly after the sink stops accepting nodes and payload.
+    let mut rest = prepared.as_ref();
+    while !rest.is_empty() {
+        let end = rest.floor_char_boundary(rest.len().min(4096));
+        let (chunk, tail) = rest.split_at(end);
+        parser.process(StrTendril::from_slice(chunk));
+        parser.tokenizer.sink.sink.check_failure()?;
+        rest = tail;
+    }
+    let tree = parser.finish()?;
+    tree.check_depth(limits.max_nesting_depth.min(256))?;
     Ok(tree)
 }
 
-#[derive(Debug)]
-struct ArenaElemName<'a> {
-    nodes: Ref<'a, Vec<DomNode>>,
-    id: NodeId,
-}
+const DISCARDED_NODE: NodeId = usize::MAX;
 
-impl html5ever::interface::ElemName for ArenaElemName<'_> {
-    fn ns(&self) -> &Namespace {
-        match &self.nodes[self.id].kind {
-            NodeKind::Element { qual_name, .. } => &qual_name.ns,
-            _ => unreachable!("elem_name only called on element nodes"),
-        }
-    }
-
-    fn local_name(&self) -> &LocalName {
-        match &self.nodes[self.id].kind {
-            NodeKind::Element { qual_name, .. } => &qual_name.local,
-            _ => unreachable!("elem_name only called on element nodes"),
-        }
-    }
-}
-
-struct ArenaSink {
+struct ArenaSink<'a> {
     nodes: RefCell<Vec<DomNode>>,
+    limits: &'a ResourceLimits,
+    failure: Cell<Option<&'static str>>,
+    payload: Cell<usize>,
+    discarded_element_name: RefCell<QualName>,
 }
 
-impl ArenaSink {
-    fn new() -> Self {
+impl<'a> ArenaSink<'a> {
+    fn new(limits: &'a ResourceLimits) -> Self {
         Self {
             nodes: RefCell::new(vec![DomNode {
                 parent: None,
                 children: Vec::new(),
                 kind: NodeKind::Document,
             }]),
+            limits,
+            failure: Cell::new((limits.max_html_nodes == 0).then_some("HTML node count exceeded limit")),
+            payload: Cell::new(0),
+            discarded_element_name: RefCell::new(QualName::new(None, html5ever::ns!(html), "div".into())),
+        }
+    }
+
+    fn check_failure(&self) -> Result<()> {
+        self.failure
+            .get()
+            .map_or(Ok(()), |message| Err(PdfError::LimitExceeded(message.to_owned())))
+    }
+
+    fn reserve_nodes(&self, len: usize, count: usize) -> bool {
+        if count > self.limits.max_html_nodes.saturating_sub(len) {
+            self.failure.set(Some("HTML node count exceeded limit"));
+            false
+        } else {
+            true
+        }
+    }
+
+    fn charge_payload(&self, bytes: usize) -> bool {
+        let used = self.payload.get();
+        if bytes > self.limits.max_html_payload_bytes.saturating_sub(used) {
+            self.failure
+                .set(Some("HTML text and attribute payload exceeded limit"));
+            false
+        } else {
+            self.payload.set(used + bytes);
+            true
         }
     }
 
     fn push_node(&self, kind: NodeKind) -> NodeId {
         let mut nodes = self.nodes.borrow_mut();
         let id = nodes.len();
+        if self.failure.get().is_some() || !self.reserve_nodes(id, 1) {
+            return DISCARDED_NODE;
+        }
         nodes.push(DomNode {
             parent: None,
             children: Vec::new(),
@@ -339,18 +368,19 @@ impl ArenaSink {
     }
 }
 
-impl TreeSink for ArenaSink {
+impl TreeSink for ArenaSink<'_> {
     type Handle = NodeId;
-    type Output = DomTree;
+    type Output = Result<DomTree>;
     type ElemName<'a>
-        = ArenaElemName<'a>
+        = Ref<'a, QualName>
     where
         Self: 'a;
 
     fn finish(self) -> Self::Output {
-        DomTree {
+        self.check_failure()?;
+        Ok(DomTree {
             nodes: self.nodes.into_inner(),
-        }
+        })
     }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}
@@ -360,13 +390,32 @@ impl TreeSink for ArenaSink {
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
-        ArenaElemName {
-            nodes: self.nodes.borrow(),
-            id: *target,
+        if *target == DISCARDED_NODE {
+            return self.discarded_element_name.borrow();
         }
+        Ref::map(self.nodes.borrow(), |nodes| match &nodes[*target].kind {
+            NodeKind::Element { qual_name, .. } => qual_name,
+            _ => unreachable!("elem_name only called on element nodes"),
+        })
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Self::Handle {
+        if self.failure.get().is_none() {
+            if attrs.len() > self.limits.max_html_attributes {
+                self.failure
+                    .set(Some("HTML per-element attribute count exceeded limit"));
+            } else if self.reserve_nodes(self.nodes.borrow().len(), 1 + usize::from(flags.template)) {
+                for attr in &attrs {
+                    if !self.charge_payload(attr.name.local.len().saturating_add(attr.value.len())) {
+                        break;
+                    }
+                }
+            }
+        }
+        if self.failure.get().is_some() {
+            self.discarded_element_name.replace(name);
+            return DISCARDED_NODE;
+        }
         let template_contents = if flags.template {
             Some(self.push_node(NodeKind::Document))
         } else {
@@ -394,6 +443,9 @@ impl TreeSink for ArenaSink {
     }
 
     fn append(&self, parent: &Self::Handle, child: NodeOrText<Self::Handle>) {
+        if self.failure.get().is_some() {
+            return;
+        }
         match child {
             NodeOrText::AppendNode(id) => {
                 self.detach(id);
@@ -402,6 +454,9 @@ impl TreeSink for ArenaSink {
                 nodes[*parent].children.push(id);
             }
             NodeOrText::AppendText(text) => {
+                if !self.charge_payload(text.len()) {
+                    return;
+                }
                 let mut nodes = self.nodes.borrow_mut();
                 if let Some(&last) = nodes[*parent].children.last()
                     && let NodeKind::Text(ref mut existing) = nodes[last].kind
@@ -410,6 +465,9 @@ impl TreeSink for ArenaSink {
                     return;
                 }
                 let id = nodes.len();
+                if !self.reserve_nodes(id, 1) {
+                    return;
+                }
                 nodes.push(DomNode {
                     parent: Some(*parent),
                     children: Vec::new(),
@@ -426,6 +484,9 @@ impl TreeSink for ArenaSink {
         prev_element: &Self::Handle,
         child: NodeOrText<Self::Handle>,
     ) {
+        if self.failure.get().is_some() {
+            return;
+        }
         let has_parent = self.nodes.borrow()[*element].parent.is_some();
         if has_parent {
             self.append_before_sibling(element, child);
@@ -437,6 +498,9 @@ impl TreeSink for ArenaSink {
     fn append_doctype_to_document(&self, _name: StrTendril, _public_id: StrTendril, _system_id: StrTendril) {}
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {
+        if self.failure.get().is_some() {
+            return DISCARDED_NODE;
+        }
         match self.nodes.borrow()[*target].kind {
             NodeKind::Element {
                 template_contents: Some(id),
@@ -453,6 +517,9 @@ impl TreeSink for ArenaSink {
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Self::Handle, new_node: NodeOrText<Self::Handle>) {
+        if self.failure.get().is_some() {
+            return;
+        }
         let Some(parent) = self.nodes.borrow()[*sibling].parent else {
             return;
         };
@@ -466,6 +533,9 @@ impl TreeSink for ArenaSink {
                 }
             }
             NodeOrText::AppendText(text) => {
+                if !self.charge_payload(text.len()) {
+                    return;
+                }
                 let mut nodes = self.nodes.borrow_mut();
                 if let Some(pos) = nodes[parent].children.iter().position(|&c| c == *sibling) {
                     if pos > 0 {
@@ -476,6 +546,9 @@ impl TreeSink for ArenaSink {
                         }
                     }
                     let id = nodes.len();
+                    if !self.reserve_nodes(id, 1) {
+                        return;
+                    }
                     nodes.push(DomNode {
                         parent: Some(parent),
                         children: Vec::new(),
@@ -488,6 +561,9 @@ impl TreeSink for ArenaSink {
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<Attribute>) {
+        if self.failure.get().is_some() {
+            return;
+        }
         let mut nodes = self.nodes.borrow_mut();
         if let NodeKind::Element {
             attrs: ref mut existing,
@@ -497,6 +573,14 @@ impl TreeSink for ArenaSink {
             for attr in attrs {
                 let name = attr.name.local.as_ref();
                 if !existing.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                    if existing.len() >= self.limits.max_html_attributes {
+                        self.failure
+                            .set(Some("HTML per-element attribute count exceeded limit"));
+                        break;
+                    }
+                    if !self.charge_payload(name.len().saturating_add(attr.value.len())) {
+                        break;
+                    }
                     existing.push((name.to_owned(), attr.value.to_string()));
                 }
             }
@@ -504,10 +588,16 @@ impl TreeSink for ArenaSink {
     }
 
     fn remove_from_parent(&self, target: &Self::Handle) {
+        if self.failure.get().is_some() {
+            return;
+        }
         self.detach(*target);
     }
 
     fn reparent_children(&self, node: &Self::Handle, new_parent: &Self::Handle) {
+        if self.failure.get().is_some() {
+            return;
+        }
         let children = {
             let mut nodes = self.nodes.borrow_mut();
             std::mem::take(&mut nodes[*node].children)

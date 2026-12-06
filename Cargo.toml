@@ -14,6 +14,8 @@ authors = ["Bowerbird SI"]
 
 [workspace.dependencies]
 base64 = "0.23"
+cap-std = "4"
+libc = "0.2"
 encoding_rs = "0.8"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 html5ever = "0.40"

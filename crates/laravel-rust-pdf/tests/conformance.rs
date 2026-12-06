@@ -73,22 +73,6 @@ fn parse_expected_boxes(php_pdf: &Value) -> Vec<[f64; 4]> {
         .collect()
 }
 
-fn find_system_truetype_font() -> Option<Vec<u8>> {
-    let candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-    ];
-    for path in candidates {
-        if let Ok(bytes) = fs::read(path) {
-            return Some(bytes);
-        }
-    }
-    None
-}
-
 #[test]
 fn manifest_matches_110_cases() {
     let raw = fs::read_to_string(fixtures_dir().join("manifest.json")).expect("manifest");
@@ -600,17 +584,9 @@ fn conformance_html_all_14_cases() {
             pdf.set_resolver(Arc::new(resolver));
         }
 
-        // Register caller-supplied Unicode TrueType font for `utf8-accents`
-        let has_system_ttf = if case.id == "utf8-accents" {
-            if let Some(ttf_bytes) = find_system_truetype_font() {
-                pdf.register_font(FontRegistration::new("DejaVu Sans", ttf_bytes));
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        if case.id == "utf8-accents" {
+            pdf.register_font(FontRegistration::new("DejaVu Sans", common::font::test_font()));
+        }
 
         let bytes = pdf.output().expect("renders html fixture");
         let facts = PdfFacts::parse(&bytes);
@@ -675,7 +651,7 @@ fn conformance_html_all_14_cases() {
         }
 
         // Verify embedded TrueType + ToUnicode
-        if case.input["inspect_fonts"].as_bool() == Some(true) && has_system_ttf {
+        if case.input["inspect_fonts"].as_bool() == Some(true) {
             assert!(
                 facts.embedded_font_with_unicode,
                 "case {}: expected embedded TrueType font with ToUnicode CMap",

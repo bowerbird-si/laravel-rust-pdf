@@ -13,8 +13,9 @@ use common::PdfFacts;
 use laravel::Application;
 use laravel_rust_pdf::core::{is_public_ip, validate_remote_url};
 use laravel_rust_pdf::{
-    Document, EngineOptions, MemoryResourceResolver, OptionValue, Orientation, OutputOptions, Pdf, PdfConfig,
-    PdfError, PdfFactory, PdfServiceProvider,
+    DispositionKind, Document, EngineOptions, FontRegistration, MemoryResourceResolver, OptionValue,
+    Orientation, OutputOptions, Pdf, PdfConfig, PdfError, PdfFactory, PdfServiceProvider,
+    content_disposition,
 };
 
 fn unique_tmp_dir(tag: &str) -> PathBuf {
@@ -103,6 +104,12 @@ fn remote_policy_enforces_opt_in_allowlist_ports_and_public_ips() {
     assert!(matches!(
         validate_remote_url("https://other.example.invalid/logo.png", &opts),
         Err(PdfError::ResourceDenied(_))
+    ));
+
+    // Matching the allowlist is not enough when DNS cannot resolve the host.
+    assert!(matches!(
+        validate_remote_url("https://assets.example.invalid/logo.png", &opts),
+        Err(PdfError::ResourceDenied(ref message)) if message.contains("could not be resolved")
     ));
 
     // Non-standard port -> denied
@@ -215,8 +222,7 @@ fn unsupported_features_return_explicit_errors() {
 
 #[test]
 fn heading_outlines_opt_in_extension() {
-    let html =
-        "<h1>Chapter One</h1><p>Intro</p><h2>Section 1.1</h2><h3>Subsection 1.1.1</h3><h1>Chapter Two</h1>";
+    let html = "<h1>Chapter One</h1><p>Intro</p><h2>Section 1.1</h2><h3>Subsection 1.1.1</h3><h2>Section 1.2</h2><h1 style='page-break-before:always'>Chapter Two</h1>";
     let mut pdf = Pdf::load_html(html);
     // Disabled by default
     let bytes_no_outline = pdf.output().expect("renders without outline");
@@ -227,15 +233,39 @@ fn heading_outlines_opt_in_extension() {
     pdf.set_outline(true);
     let bytes_outline = pdf.output().expect("renders with outline");
     let facts_outline = PdfFacts::parse(&bytes_outline);
-    assert_eq!(facts_outline.outline_titles.len(), 4);
-    assert!(facts_outline.outline_titles.contains(&"Chapter One".to_owned()));
-    assert!(facts_outline.outline_titles.contains(&"Section 1.1".to_owned()));
-    assert!(
-        facts_outline
-            .outline_titles
-            .contains(&"Subsection 1.1.1".to_owned())
+    let outlines = &facts_outline.outlines;
+    let item = |name| {
+        outlines
+            .iter()
+            .find(|item| item.title == name)
+            .expect("outline heading")
+    };
+    assert_eq!(outlines.len(), 5);
+    assert!(item("Chapter One").is_root_child);
+    assert!(item("Chapter Two").is_root_child);
+    assert_eq!(
+        item("Chapter One").first_child_title.as_deref(),
+        Some("Section 1.1")
     );
-    assert!(facts_outline.outline_titles.contains(&"Chapter Two".to_owned()));
+    assert_eq!(item("Chapter One").next_title.as_deref(), Some("Chapter Two"));
+    assert_eq!(item("Section 1.1").parent_title.as_deref(), Some("Chapter One"));
+    assert_eq!(
+        item("Section 1.1").first_child_title.as_deref(),
+        Some("Subsection 1.1.1")
+    );
+    assert_eq!(item("Section 1.1").next_title.as_deref(), Some("Section 1.2"));
+    assert_eq!(
+        item("Subsection 1.1.1").parent_title.as_deref(),
+        Some("Section 1.1")
+    );
+    assert_eq!(item("Section 1.2").parent_title.as_deref(), Some("Chapter One"));
+    for entry in outlines {
+        let page = if entry.title == "Chapter Two" { 2 } else { 1 };
+        assert_eq!(entry.dest_page, Some(page), "{}", entry.title);
+        let [x, y] = entry.dest_position.expect("XYZ destination");
+        let [left, bottom, right, top] = facts_outline.media_boxes_pt[page - 1];
+        assert!((left..=right).contains(&x) && (bottom..=top).contains(&y));
+    }
 }
 
 #[test]
@@ -398,4 +428,357 @@ async fn load_view_renders_minijinja_template_with_merge_data() {
         assert_eq!(facts.text_pages("Report Sample record"), vec![1]);
     })
     .await;
+}
+
+#[test]
+fn construction_limits_apply_to_html_nodes_attributes_and_payload() {
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_html_nodes = 7;
+    doc.load_html("<span>x</span><template><svg><g/></svg></template>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("node count")));
+
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_html_attributes = 1;
+    doc.load_html("<html lang=en><head></head><body><html dir=ltr>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("attribute count")));
+    doc.load_html("<p id=x class=y>body</p>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("attribute count")));
+
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_html_payload_bytes = 12;
+    doc.load_html("<p title='four'>sixteen letters</p>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("payload")));
+    doc.load_html("<p title='four'>abc</p>");
+    assert!(doc.output().is_ok());
+}
+
+#[test]
+fn stylesheet_rule_budget_is_aggregate_and_checks_nested_blocks() {
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_css_rules = 2;
+    doc.load_html("<style>p{color:red}</style><style>p{color:blue}p{color:green}</style><p>Text</p>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("CSS rule")));
+    doc.options_mut().limits.max_css_depth = 2;
+    doc.load_html("<style>@media print { @media all { p { color: red } } }</style><p>Text</p>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("CSS block")));
+}
+
+#[test]
+fn svg_checks_xml_and_path_budgets_and_converted_dimensions() {
+    let mut doc = Document::new();
+    let malformed = "<svg width='10' height='10'><path d='M1 1L4 5ZZz 1'/></svg>";
+    doc.load_html(malformed);
+    assert!(doc.output().is_ok());
+    doc.options_mut().limits.max_path_ops = 4;
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("path operation")));
+    doc.load_html("<svg width='10' height='10'><path d='M1 1L4 5'/><path d='M1 1L4 5Z'/></svg>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("path operation")));
+
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_asset_bytes = 20;
+    doc.load_html(malformed);
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("SVG input")));
+    doc.options_mut().limits.max_asset_bytes = 8192;
+    doc.options_mut().limits.max_svg_nodes = 3;
+    doc.load_html("<svg><g><g/></g></svg>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("XML node count")));
+
+    let mut resolver = MemoryResourceResolver::new();
+    resolver.insert("depth.svg", b"<svg><defs><g><g/></g></defs></svg>".to_vec());
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    doc.load_html("<img src='depth.svg'>");
+    doc.options_mut().limits.max_nesting_depth = 3;
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("SVG XML nesting")));
+
+    let mut doc = Document::new();
+    doc.options_mut().limits.max_svg_dim = 100;
+    for svg in [
+        "<svg width='1e308in' height='10'/>",
+        "<svg width='NaN' height='10'/>",
+        "<svg width='0' height='10'/>",
+        "<svg width='10' height='10' viewBox='0 0 101 10'/>",
+    ] {
+        doc.load_html(svg);
+        assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(_))), "{svg}");
+    }
+}
+
+#[test]
+fn tables_check_individual_spans_and_aggregate_columns_and_cells() {
+    for span in [
+        "colspan='999999'",
+        "rowspan='999999'",
+        "colspan='9999999999999999999999999'",
+    ] {
+        let mut doc = Document::new();
+        doc.load_html(format!("<table><tr><td {span}>Cell</td></tr></table>"));
+        assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("table span")));
+    }
+    for cells in [
+        "<td colspan=128>A</td>".repeat(9),
+        "<td colspan=128 rowspan=128>A</td>".repeat(7),
+    ] {
+        let mut doc = Document::new();
+        doc.load_html(format!("<table><tr>{cells}</tr></table>"));
+        assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(_))));
+    }
+    let mut doc = Document::new();
+    doc.load_html("<table><colgroup><col span=999999></colgroup><tr><td>Cell</td></tr></table>");
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(_))));
+}
+
+#[test]
+fn pdf_checks_draw_and_encoded_output_budgets() {
+    let mut doc = Document::new();
+    doc.load_html("<div style='background: red; border: 1px solid blue'>Text</div>");
+    doc.options_mut().limits.max_draw_ops = 2;
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("drawing")));
+
+    for compress in [true, false] {
+        let mut doc = Document::new();
+        doc.load_html("<p>First</p><p style='page-break-before:always'>Second</p>");
+        let output = OutputOptions::with_compression(compress);
+        let full = doc.output_with_options(output).expect("unlimited PDF");
+        doc.options_mut().limits.max_output_bytes = full.len() - 1;
+        assert!(matches!(
+            doc.output_with_options(output),
+            Err(PdfError::LimitExceeded(_))
+        ));
+        doc.options_mut().limits.max_output_bytes = 20;
+        assert!(matches!(
+            doc.output_with_options(output),
+            Err(PdfError::LimitExceeded(_))
+        ));
+    }
+}
+
+#[test]
+fn stylesheet_bases_and_imports_follow_document_cascade() {
+    let root = unique_tmp_dir("stylesheet-order");
+    let styles = root.join("css");
+    let nested = styles.join("nested");
+    fs::create_dir_all(nested.join("fonts")).expect("create stylesheet dirs");
+    fs::write(
+        styles.join("first.css"),
+        "@import 'nested/import.css'; .local {color: #07539b} .last {color: red}",
+    )
+    .expect("first");
+    fs::write(
+        nested.join("import.css"),
+        "@import 'deeper.css'; .import {color: #1a693e} .local {color:red}",
+    )
+    .expect("import");
+    fs::write(
+        nested.join("deeper.css"),
+        "@font-face{font-family: Export; src: url('fonts/test.ttf')} .import {color:red}",
+    )
+    .expect("deep");
+    fs::write(nested.join("fonts/test.ttf"), common::font::test_font()).expect("font");
+    fs::write(
+        styles.join("last.css"),
+        ".last {color: #df5313} .inline {color:red}",
+    )
+    .expect("last");
+    let mut doc = Document::new();
+    doc.options_mut().chroot = vec![root.clone()];
+    doc.set_base_path(root.to_string_lossy());
+    doc.load_html(
+        "<style>.last {color:red}</style><link rel=stylesheet href=css/first.css>         <link rel=stylesheet href=css/last.css><style>.inline {color: #6a35a1}</style>         <p class=import>Import wins</p><p class=local>Importer wins</p><p class=last>Last link wins</p>         <p class=inline>Inline wins</p><p style='font-family: Export'>ČŁ€</p>",
+    );
+    let facts = PdfFacts::parse(&doc.output().expect("PDF with resolved font"));
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    for color in [[26, 105, 62], [7, 83, 155], [223, 83, 19], [106, 53, 161]] {
+        assert!(facts.rgb_present(color), "{color:?}");
+    }
+    assert!(!facts.rgb_present([255, 0, 0]));
+    assert!(facts.embedded_font_with_unicode);
+    assert_eq!(facts.text_pages("ČŁ€"), vec![1]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn document_reuse_does_not_inherit_the_previous_file_base() {
+    let mut resolver = MemoryResourceResolver::new();
+    for (name, value) in [
+        (
+            "one/page.html",
+            "<link rel=stylesheet href=style.css><p>First</p>",
+        ),
+        (
+            "two/page.html",
+            "<link rel=stylesheet href=style.css><p>Second</p>",
+        ),
+        ("one/style.css", "p {color: red}"),
+        ("two/style.css", "p {color: blue}"),
+        ("style.css", "p {color: green}"),
+    ] {
+        resolver.insert(name, value.as_bytes().to_vec());
+    }
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    doc.load_file("one/page.html").expect("first source");
+    assert_eq!(doc.base_path(), Some("one"));
+    assert!(PdfFacts::parse(&doc.output().expect("first PDF")).rgb_present([255, 0, 0]));
+    doc.load_file("two/page.html")
+        .expect("second source from default base");
+    assert_eq!(doc.base_path(), Some("two"));
+    assert!(PdfFacts::parse(&doc.output().expect("second PDF")).rgb_present([0, 0, 255]));
+    doc.load_html("<link rel=stylesheet href=style.css><p>Third</p>");
+    assert_eq!(doc.base_path(), None);
+    assert!(PdfFacts::parse(&doc.output().expect("third PDF")).rgb_present([0, 128, 0]));
+    doc.set_base_path("one");
+    doc.load_html("<link rel=stylesheet href=style.css><p>Explicit base</p>");
+    assert_eq!(doc.base_path(), Some("one"));
+    assert!(PdfFacts::parse(&doc.output().expect("explicit base PDF")).rgb_present([255, 0, 0]));
+}
+
+#[test]
+fn font_directory_limits_and_unreadable_embedding_permissions() {
+    let root = unique_tmp_dir("fonts");
+    let font_path = root.join("face.ttf");
+    let mut doc = Document::new();
+    doc.options_mut().font_dirs = vec![root.clone()];
+    doc.load_html("<p style='font-family:Synthetic Export'>ČŁ€</p>");
+
+    fs::write(&font_path, common::font::test_font()).expect("valid font");
+    doc.options_mut().limits.max_font_dir_entries = 0;
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("directory entry")));
+    doc.options_mut().limits.max_font_dir_entries = 1;
+    doc.options_mut().limits.max_asset_bytes = 32;
+    assert!(matches!(doc.render(), Err(PdfError::LimitExceeded(ref msg)) if msg.contains("directory font")));
+
+    doc.options_mut().limits.max_asset_bytes = 8192;
+    assert!(PdfFacts::parse(&doc.output().expect("valid font")).embedded_font_with_unicode);
+    doc.load_html("<p style='font-family:Synthetic Export'>ŁČ</p>");
+    assert_eq!(
+        PdfFacts::parse(&doc.output().expect("cached font")).text_pages("ŁČ"),
+        vec![1]
+    );
+    let mut truncated_version_five = vec![0; 78];
+    truncated_version_five[1] = 5;
+    for malformed in [vec![0; 8], truncated_version_five] {
+        fs::write(&font_path, common::font::font_with_os2(malformed)).expect("short OS/2");
+        doc.load_html("<p style='font-family:Synthetic Export'>ČŁ</p>");
+        let facts = PdfFacts::parse(&doc.output().expect("PDF with fallback"));
+        assert!(!facts.embedded_font_with_unicode);
+        assert!(
+            doc.diagnostics()
+                .iter()
+                .any(|d| d.message.contains("unreadable OS/2"))
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(&font_path).expect("remove original");
+        let outside = unique_tmp_dir("fonts-outside");
+        let target = outside.join("outside.ttf");
+        fs::write(&target, common::font::test_font()).expect("outside font");
+        std::os::unix::fs::symlink(&target, &font_path).expect("link outside");
+        doc.load_html("<p style='font-family:Synthetic Export'>ČŁ</p>");
+        assert!(!PdfFacts::parse(&doc.output().expect("PDF")).embedded_font_with_unicode);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn public_config_api_surfaces_errors_and_preserves_warning_escalation() {
+    let mut config = PdfConfig::default();
+    config.dpi = f64::NAN;
+    config.show_warnings = true;
+    assert!(matches!(
+        Pdf::try_with_config(config.clone()),
+        Err(PdfError::InvalidConfig(_))
+    ));
+    let mut pdf = Pdf::with_config(config);
+    pdf.replace_html("<img src='missing.png'>");
+    assert!(matches!(pdf.output(), Err(PdfError::InvalidConfig(_))));
+
+    let mut config = PdfConfig::default();
+    config.show_warnings = true;
+    let mut pdf = Pdf::try_with_config(config).expect("valid config");
+    pdf.replace_html("<img src='missing.png'>");
+    assert!(matches!(pdf.output(), Err(PdfError::Warnings(_))));
+}
+
+#[test]
+fn bookstack_callout_paints_background_and_stroke() {
+    let mut pdf = Pdf::load_html(
+        "<blockquote class='callout' style='background-color:#edf6ff;border-left:4pt solid #2563eb;padding:10pt'>         <strong>Note:</strong> Reference material</blockquote>",
+    );
+    let facts = PdfFacts::parse(&pdf.output().expect("callout PDF"));
+    assert_eq!(facts.text_pages("Note: Reference material"), vec![1]);
+    let paint = &facts.page_graphics[0];
+    assert!(
+        paint
+            .windows(3)
+            .any(|ops| ops[0].ends_with(" rg") && ops[1].ends_with(" re") && ops[2] == "f"),
+        "{paint:?}"
+    );
+    assert!(
+        paint.windows(5).any(|ops| ops[0].ends_with(" RG")
+            && ops[1] == "4 w"
+            && ops[2].ends_with(" m")
+            && ops[3].ends_with(" l")
+            && ops[4] == "S"),
+        "{paint:?}"
+    );
+    assert!(facts.rgb_present([237, 246, 255]));
+    assert!(facts.rgb_present([37, 99, 235]));
+}
+
+#[test]
+fn non_winansi_text_uses_embedded_font_and_survives_pdf_extraction() {
+    let mut pdf = Pdf::load_html("<p style='font-family:Synthetic Export'>ČŁ€</p>");
+    pdf.register_font(FontRegistration::new(
+        "Synthetic Export",
+        common::font::test_font(),
+    ));
+    let facts = PdfFacts::parse(&pdf.output().expect("PDF"));
+    assert!(facts.embedded_font_with_unicode);
+    assert_eq!(facts.text_pages("ČŁ€"), vec![1]);
+}
+
+#[test]
+fn content_disposition_never_uses_dot_only_ascii_fallback() {
+    for name in [".💡", "..💡", "..%", "💡"] {
+        let header = content_disposition(DispositionKind::Attachment, name).expect("safe fallback");
+        assert!(
+            header.starts_with("attachment; filename=document.pdf; filename*="),
+            "{header}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stylesheet_image_and_css_font_reads_share_chroot_policy() {
+    let root = unique_tmp_dir("confined-assets");
+    let jail = root.join("jail");
+    fs::create_dir(&jail).expect("jail");
+    fs::write(root.join("font.ttf"), common::font::test_font()).expect("font");
+    fs::write(root.join("style.css"), "p { color: red }").expect("style");
+    fs::write(
+        root.join("image.svg"),
+        "<svg><rect width='4' height='4' fill='red'/></svg>",
+    )
+    .expect("image");
+    for name in ["font.ttf", "style.css", "image.svg"] {
+        std::os::unix::fs::symlink(root.join(name), jail.join(name)).expect("outside symlink");
+    }
+    let mut doc = Document::new();
+    doc.options_mut().chroot = vec![jail.clone()];
+    doc.set_base_path(jail.to_string_lossy());
+    doc.load_html("<link rel=stylesheet href=style.css><style>                   @font-face { font-family: Escape; src: url(font.ttf) }                   </style><img src=image.svg><p style='font-family:Escape'>Test</p>");
+    let facts = PdfFacts::parse(&doc.output().expect("fallback PDF"));
+    assert!(!facts.embedded_font_with_unicode);
+    assert!(!facts.rgb_present([255, 0, 0]));
+    assert_eq!(doc.diagnostics().len(), 3);
+    assert!(
+        doc.diagnostics()
+            .iter()
+            .all(|diag| diag.message.contains("resource access denied"))
+    );
+    let _ = fs::remove_dir_all(&root);
 }
