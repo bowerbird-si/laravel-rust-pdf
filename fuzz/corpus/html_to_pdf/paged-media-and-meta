@@ -1,0 +1,1 @@
+<html><head><title>Report</title><meta name="author" content="Bowerbird"><meta name="description" content="Summary"><style>@page { size: a4 portrait; margin: 18mm; @bottom-center { content: "Page " counter(page) " of " counter(pages); } } .break { page-break-before: always; }</style></head><body><h1>Page 1</h1><div class="break"><h2>Page 2</h2></div></body></html>

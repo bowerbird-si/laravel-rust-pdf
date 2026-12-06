@@ -1,0 +1,1 @@
+<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg viewBox="0 0 50 50"><script>alert(1)</script><foreignObject><p>x</p></foreignObject><path d="M 0 0 L NaN Inf Z"/></svg>

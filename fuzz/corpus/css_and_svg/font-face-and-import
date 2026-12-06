@@ -1,0 +1,1 @@
+@import url("https://127.0.0.1/secret.css"); @import url("../../etc/passwd"); @font-face { font-family: "TestFont"; src: url("data:font/ttf;base64,AAAA"); font-weight: 700; font-style: italic; } body { font-family: "TestFont", serif; color: #123456; }

@@ -1,0 +1,36 @@
+[package]
+name = "laravel-rust-pdf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+laravel-rust-pdf-core = { path = "../crates/core" }
+
+[[bin]]
+name = "html_to_pdf"
+path = "fuzz_targets/html_to_pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "css_and_svg"
+path = "fuzz_targets/css_and_svg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "paper_and_headers"
+path = "fuzz_targets/paper_and_headers.rs"
+test = false
+doc = false
+bench = false

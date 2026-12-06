@@ -1,0 +1,1 @@
+@page { size: a4 landscape; margin: 15mm 10mm; @top-left { content: "Title"; } @bottom-right { content: counter(page) "/" counter(pages); } } @page :first { margin-top: 25mm; }
