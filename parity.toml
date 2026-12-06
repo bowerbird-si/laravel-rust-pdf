@@ -33,209 +33,363 @@ count = 110
 source = "self"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-06
 
 [[ability]]
 id = "facade"
 upstream = "Facade and service-provider binding, registration and fresh per-call document"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#facade-fresh-document",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::service_provider_boots_with_default_config",
+]
 
 [[ability]]
 id = "load-html"
 upstream = "Pdf::loadHTML — HTML string and encoding"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#load-raw",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::lifecycle_empty_no_source_encoding_and_cache_invalidation",
+]
 
 [[ability]]
 id = "load-file"
 upstream = "Pdf::loadFile — HTML path or permitted URL"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#load-from-file",
+    "conformance/cases/adapter.json#load-file-default-protocol",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "load-view"
 upstream = "Pdf::loadView — render a Laravel view with view data"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#load-from-view",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::load_view_renders_minijinja_template_with_merge_data",
+]
 
 [[ability]]
 id = "base-context"
 upstream = "setBaseHost, setBasePath, setProtocol and setHttpContext, and corresponding getters"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#base-settings",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "paper"
 upstream = "setPaper, getPaperSize and getPaperOrientation — named paper, custom rectangle and orientation"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/paper.json#paper-a4",
+    "conformance/cases/paper.json#paper-a4-landscape",
+    "conformance/cases/paper.json#paper-custom-origin",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_paper_all_66_cases",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::custom_non_zero_origin_landscape_rotates_around_origin",
+]
 
 [[ability]]
 id = "option-patch"
 upstream = "setOption and getOptions — update selected options"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#options-patch",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "option-replace"
 upstream = "setOptions — replace options or merge with app defaults"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#options-replace",
+    "conformance/cases/adapter.json#options-merge-config",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "warnings"
 upstream = "setWarnings — escalate renderer warnings to an error"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "conformance/cases/adapter.json#warnings-off",
+    "conformance/cases/adapter.json#warnings-on",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "metadata"
 upstream = "addInfo and HTML document metadata — PDF Info fields"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#info-caller-fields",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::html_metadata_and_post_render_override_precedence",
+]
 
 [[ability]]
 id = "encryption"
 upstream = "setEncryption — PDF passwords and permissions"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Deferred beyond v0.1 per design/SPEC.md §4; set_encryption returns PdfError::Unsupported instead of emitting an unencrypted document."
+tests = [
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::unsupported_features_return_explicit_errors",
+]
 
 [[ability]]
 id = "render"
 upstream = "render — explicitly lay out and render the loaded document"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::html_metadata_and_post_render_override_precedence",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::lifecycle_empty_no_source_encoding_and_cache_invalidation",
+]
 
 [[ability]]
 id = "output"
 upstream = "output — raw PDF bytes with optional compression"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#output-uncompressed",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "save"
 upstream = "save — file or Laravel storage disk"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#save-local",
+    "conformance/cases/adapter.json#save-explicit-disk",
+    "conformance/cases/adapter.json#save-default-disk",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+]
 
 [[ability]]
 id = "download"
 upstream = "download — HTTP attachment response"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/response.json#download-default",
+    "conformance/cases/response.json#download-ascii-spaces",
+    "conformance/cases/response.json#download-unicode",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_response_all_11_cases",
+]
 
 [[ability]]
 id = "stream"
 upstream = "stream — HTTP inline response"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/response.json#stream-default",
+    "conformance/cases/response.json#stream-ascii-spaces",
+    "conformance/cases/response.json#stream-unicode",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_response_all_11_cases",
+]
 
 [[ability]]
 id = "filename-safety"
 upstream = "download and stream — safe ASCII fallback and UTF-8 disposition"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/response.json#download-percent",
+    "conformance/cases/response.json#download-quoted",
+    "conformance/cases/response.json#download-forward-slash",
+    "conformance/cases/response.json#download-backslash",
+    "conformance/cases/response.json#download-line-break",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_response_all_11_cases",
+]
 
 [[ability]]
 id = "config"
 upstream = "Published config, default options, public path and legacy defines"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#published-config",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_adapter_all_19_cases",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::service_provider_boots_with_default_config",
+]
 
 [[ability]]
 id = "chroot"
 upstream = "Local resource confinement"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#file-outside-chroot",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::chroot_blocks_traversal_and_symlink_escapes",
+]
 
 [[ability]]
 id = "remote-policy"
 upstream = "Remote resource opt-in and host allowlist"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/adapter.json#remote-disabled",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::remote_policy_enforces_opt_in_allowlist_ports_and_public_ips",
+]
 
 [[ability]]
 id = "html-flow"
 upstream = "HTML5 document parsing and CSS block and inline layout"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#headings-and-inline",
+    "conformance/cases/html.json#html5-recovery",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "lists"
 upstream = "Ordered, unordered and nested lists"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#nested-list",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "tables"
 upstream = "Table layout and repeated headers on following pages"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#table-header-repeats",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "unicode-fonts"
 upstream = "UTF-8 extraction, font faces, embedding and fallback"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#utf8-accents",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "pagination"
 upstream = "Page breaks and keep-together behaviour"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#explicit-breaks",
+    "conformance/cases/html.json#avoid-break",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "page-css"
 upstream = "Page size and margins from @page"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#page-margin-box",
+    "conformance/cases/html.json#page-css-overrides-api",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "page-counters"
 upstream = "Page numbering and generated page-margin content (standards extension)"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "conformance/cases/html.json#page-margin-counter",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "images"
 upstream = "PNG/JPEG files and data URIs"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#raster-images",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "svg"
 upstream = "SVG image resources and basic inline SVG (standards extension)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#inline-svg",
+    "conformance/cases/html.json#svg-image",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "links"
 upstream = "Internal destinations and external URI annotations"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "conformance/cases/html.json#link-destinations",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
 
 [[ability]]
 id = "outline"
 upstream = "Heading-based PDF outline (port extension)"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::heading_outlines_opt_in_extension",
+]
 
 [[ability]]
 id = "engine-access"
 upstream = "getDomPDF and backend-specific forwarded calls and getters"
-status = "planned"
+status = "diverged"
 core = false
+reason = "PHP-specific DOM, canvas, layout-tree, and callback escape hatches are not part of the Rust API per design/SPEC.md §3."
 
 [[ability]]
 id = "pdf-a"
 upstream = "PDF/A output mode"
-status = "planned"
+status = "diverged"
 core = false
+reason = "v0.1 emits standard ISO 32000-1 PDF 1.7 only and does not claim PDF/A conformance per design/SPEC.md §3."
 
 [[ability]]
 id = "scripts"
 upstream = "Embedded PHP and PDF JavaScript options"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Embedded PHP execution and PDF JavaScript emission are permanently disabled per design/SPEC.md §3; enabling enable_php returns PdfError::Unsupported."
+tests = [
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::unsupported_features_return_explicit_errors",
+]

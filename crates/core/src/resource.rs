@@ -1,0 +1,576 @@
+//! Policy-checked resource loading, chroot path confinement, and data URI decoding.
+//!
+//! Enforces Section 7 of `design/SPEC.md`:
+//! - Local reads are confined to canonical `chroot` directory roots (empty denies all).
+//! - Symlinks, `..` traversal, and non-file targets are resolved and rejected before open.
+//! - Remote HTTP(S) fetching is disabled by default and requires both `enable_remote = true`
+//!   and a non-empty `allowed_remote_hosts` allowlist, rejecting private/loopback/link-local IPs.
+//! - `data:` URIs do not require remote opt-in but are subject to MIME and byte quotas.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::path::{Component, Path, PathBuf};
+
+use base64::Engine;
+use url::Url;
+
+use crate::error::{PdfError, Result};
+use crate::options::{BaseContext, EngineOptions, ResourceLimits};
+
+/// A resolved asset payload with its optional media type and effective base reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResolvedResource {
+    /// Raw asset bytes.
+    pub bytes: Vec<u8>,
+    /// Optional MIME type (for example `"image/png"`, `"image/jpeg"`, `"image/svg+xml"`, `"text/css"`).
+    pub mime_type: Option<String>,
+    /// Optional resolved source label for relative sub-resource resolution.
+    pub resolved_path: Option<PathBuf>,
+}
+
+/// Policy-checked provider for local files, stylesheets, images, and fonts.
+pub trait ResourceResolver: Send + Sync {
+    /// Resolves a resource reference (`src`, `href`, or top-level file path) under `options` and `base`.
+    fn resolve(
+        &self,
+        reference: &str,
+        base: &BaseContext,
+        options: &EngineOptions,
+    ) -> Result<ResolvedResource>;
+}
+
+/// Tracks per-document resource quotas (request count and decoded image memory).
+#[derive(Debug, Clone)]
+pub(crate) struct ResourceBudget {
+    limits: ResourceLimits,
+    requests_used: usize,
+    decoded_image_bytes_used: usize,
+}
+
+impl ResourceBudget {
+    pub(crate) fn new(limits: ResourceLimits) -> Self {
+        Self {
+            limits,
+            requests_used: 0,
+            decoded_image_bytes_used: 0,
+        }
+    }
+
+    pub(crate) fn charge_request(&mut self) -> Result<()> {
+        if self.requests_used >= self.limits.max_asset_requests {
+            return Err(PdfError::LimitExceeded(format!(
+                "asset request count exceeded limit of {}",
+                self.limits.max_asset_requests
+            )));
+        }
+        self.requests_used += 1;
+        Ok(())
+    }
+
+    pub(crate) fn check_asset_size(&self, size: usize) -> Result<()> {
+        if size > self.limits.max_asset_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "asset size {size} bytes exceeds limit of {} bytes",
+                self.limits.max_asset_bytes
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn charge_decoded_image(&mut self, width: u32, height: u32) -> Result<()> {
+        let pixels = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| PdfError::LimitExceeded("decoded image dimensions overflow".to_owned()))?;
+        let bytes = pixels
+            .checked_mul(4)
+            .ok_or_else(|| PdfError::LimitExceeded("decoded image byte count overflow".to_owned()))?;
+        let next = self
+            .decoded_image_bytes_used
+            .checked_add(bytes)
+            .ok_or_else(|| PdfError::LimitExceeded("aggregate decoded image memory overflow".to_owned()))?;
+        if next > self.limits.max_decoded_image_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "decoded image memory ({next} bytes) exceeds limit of {} bytes",
+                self.limits.max_decoded_image_bytes
+            )));
+        }
+        self.decoded_image_bytes_used = next;
+        Ok(())
+    }
+}
+
+/// Default policy-checked local and `data:` URI resource resolver.
+///
+/// Local reads are confined to `options.chroot`. Remote `http://` and `https://`
+/// fetches are rejected unless explicitly permitted and validated; this default
+/// resolver does not open outbound network connections on its own.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LocalResourceResolver;
+
+impl ResourceResolver for LocalResourceResolver {
+    fn resolve(
+        &self,
+        reference: &str,
+        base: &BaseContext,
+        options: &EngineOptions,
+    ) -> Result<ResolvedResource> {
+        let trimmed = reference.trim();
+        if trimmed.is_empty() {
+            return Err(PdfError::ResourceDenied("empty resource reference".to_owned()));
+        }
+
+        if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+            return decode_data_uri(trimmed, options.limits.max_asset_bytes);
+        }
+
+        if let Some(scheme) = extract_scheme(trimmed) {
+            match scheme.as_str() {
+                "http" | "https" => {
+                    validate_remote_url(trimmed, options)?;
+                    return Err(PdfError::ResourceDenied(format!(
+                        "no remote HTTP fetcher configured for allowed URL {trimmed:?}"
+                    )));
+                }
+                "file" => {
+                    let url = Url::parse(trimmed).map_err(|e| {
+                        PdfError::ResourceDenied(format!("invalid file URI {trimmed:?}: {e}"))
+                    })?;
+                    let path = url.to_file_path().map_err(|()| {
+                        PdfError::ResourceDenied(format!("file URI {trimmed:?} does not map to a local path"))
+                    })?;
+                    return read_confined_file(&path, &options.chroot, options.limits.max_asset_bytes);
+                }
+                other => {
+                    return Err(PdfError::ResourceDenied(format!(
+                        "unsupported URI scheme {other:?}"
+                    )));
+                }
+            }
+        }
+
+        // Check if base context specifies a remote protocol (http/https)
+        if let Some(ref proto) = base.protocol {
+            let p = proto.trim().to_ascii_lowercase();
+            if p.starts_with("http://") || p.starts_with("https://") {
+                let host = base.host.as_deref().unwrap_or_default();
+                let base_path = base.path.as_deref().unwrap_or("/");
+                let combined = format!("{proto}{host}{base_path}");
+                if let Ok(base_url) = Url::parse(&combined)
+                    && let Ok(joined) = base_url.join(trimmed)
+                {
+                    validate_remote_url(joined.as_str(), options)?;
+                    return Err(PdfError::ResourceDenied(format!(
+                        "no remote HTTP fetcher configured for allowed URL {:?}",
+                        joined.as_str()
+                    )));
+                }
+                return Err(PdfError::ResourceDenied(format!(
+                    "remote resource access is disabled for {trimmed:?}"
+                )));
+            }
+        }
+
+        // Resolve relative or absolute local path against base.path
+        let candidate = resolve_local_candidate(trimmed, base);
+        read_confined_file(&candidate, &options.chroot, options.limits.max_asset_bytes)
+    }
+}
+
+/// In-memory asset map resolver useful for synthetic tests and embedded assets.
+///
+/// Still enforces `data:` URI size budgets and rejects remote URLs unless allowed.
+#[derive(Debug, Default, Clone)]
+pub struct MemoryResourceResolver {
+    assets: BTreeMap<String, Vec<u8>>,
+}
+
+impl MemoryResourceResolver {
+    /// Creates an empty in-memory resolver.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts a named asset payload.
+    pub fn insert(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
+        self.assets.insert(name.into(), bytes);
+    }
+}
+
+impl ResourceResolver for MemoryResourceResolver {
+    fn resolve(
+        &self,
+        reference: &str,
+        base: &BaseContext,
+        options: &EngineOptions,
+    ) -> Result<ResolvedResource> {
+        let trimmed = reference.trim();
+        if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+            return decode_data_uri(trimmed, options.limits.max_asset_bytes);
+        }
+        if let Some(scheme) = extract_scheme(trimmed)
+            && (scheme == "http" || scheme == "https")
+        {
+            validate_remote_url(trimmed, options)?;
+            return Err(PdfError::ResourceDenied(format!(
+                "no remote HTTP fetcher configured for {trimmed:?}"
+            )));
+        }
+        let key = trimmed.trim_start_matches("./").trim_start_matches('/');
+        if let Some(bytes) = self.assets.get(trimmed).or_else(|| self.assets.get(key)) {
+            if bytes.len() > options.limits.max_asset_bytes {
+                return Err(PdfError::LimitExceeded(format!(
+                    "asset {trimmed:?} exceeds limit of {} bytes",
+                    options.limits.max_asset_bytes
+                )));
+            }
+            return Ok(ResolvedResource {
+                bytes: bytes.clone(),
+                mime_type: guess_mime_from_name(trimmed),
+                resolved_path: None,
+            });
+        }
+        // Fallback to confined local reads if chroot is configured
+        LocalResourceResolver.resolve(reference, base, options)
+    }
+}
+
+fn extract_scheme(reference: &str) -> Option<String> {
+    let colon = reference.find(':')?;
+    let prefix = &reference[..colon];
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut chars = prefix.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        Some(prefix.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn resolve_local_candidate(reference: &str, base: &BaseContext) -> PathBuf {
+    // Strip query string and fragment before treating as filesystem path
+    let clean = reference.split(['?', '#']).next().unwrap_or(reference);
+    let rel = Path::new(clean);
+    if rel.is_absolute() {
+        rel.to_path_buf()
+    } else if let Some(ref base_path) = base.path {
+        let base_dir = Path::new(base_path);
+        base_dir.join(rel)
+    } else {
+        rel.to_path_buf()
+    }
+}
+
+/// Checks whether a candidate path resolves inside one of the canonical `chroot` roots,
+/// then reads up to `max_bytes` from it.
+///
+/// Rejects empty `chroot` lists, non-existent paths, directories, `..` traversal escaping
+/// the root, and symlinks pointing outside the root.
+pub fn read_confined_file(
+    candidate: &Path,
+    chroot: &[PathBuf],
+    max_bytes: usize,
+) -> Result<ResolvedResource> {
+    let canonical = verify_confined_path(candidate, chroot)?;
+    let meta = fs::metadata(&canonical)?;
+    if !meta.is_file() {
+        return Err(PdfError::ResourceDenied(format!(
+            "path {} is not a regular file",
+            canonical.display()
+        )));
+    }
+    if meta.len() as usize > max_bytes {
+        return Err(PdfError::LimitExceeded(format!(
+            "file {} ({} bytes) exceeds limit of {max_bytes} bytes",
+            canonical.display(),
+            meta.len()
+        )));
+    }
+
+    let mut file = fs::File::open(&canonical)?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    let mut limited = (&mut file).take((max_bytes as u64).saturating_add(1));
+    limited.read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(PdfError::LimitExceeded(format!(
+            "file {} exceeds limit of {max_bytes} bytes",
+            canonical.display()
+        )));
+    }
+
+    Ok(ResolvedResource {
+        mime_type: guess_mime_from_path(&canonical),
+        bytes: buf,
+        resolved_path: Some(canonical),
+    })
+}
+
+/// Resolves symlinks and verifies that `candidate` lies within one of the canonical `chroot` roots.
+///
+/// Compares path components directly rather than string prefixes so `/srv/app2` cannot
+/// match `/srv/app`.
+pub fn verify_confined_path(candidate: &Path, chroot: &[PathBuf]) -> Result<PathBuf> {
+    if chroot.is_empty() {
+        return Err(PdfError::ResourceDenied(
+            "local resource reads are denied when chroot is empty".to_owned(),
+        ));
+    }
+
+    let canonical_target = fs::canonicalize(candidate).map_err(|_| {
+        PdfError::ResourceDenied(format!(
+            "local resource {} could not be resolved",
+            candidate.display()
+        ))
+    })?;
+
+    for root in chroot {
+        let Ok(canonical_root) = fs::canonicalize(root) else {
+            continue;
+        };
+        if path_is_within_root(&canonical_target, &canonical_root) {
+            return Ok(canonical_target);
+        }
+    }
+
+    Err(PdfError::ResourceDenied(format!(
+        "local path {} is outside configured chroot",
+        candidate.display()
+    )))
+}
+
+fn path_is_within_root(target: &Path, root: &Path) -> bool {
+    let mut target_comps = target.components();
+    for root_comp in root.components() {
+        match target_comps.next() {
+            Some(c) if c == root_comp => {}
+            _ => return false,
+        }
+    }
+    // Ensure no unnormalized parent components remain
+    target.components().all(|c| !matches!(c, Component::ParentDir))
+}
+
+/// Validates a remote `http://` or `https://` URL against `options.enable_remote`,
+/// `options.allowed_remote_hosts`, allowed ports, and non-private resolved IP addresses.
+pub fn validate_remote_url(raw_url: &str, options: &EngineOptions) -> Result<Url> {
+    if !options.enable_remote {
+        return Err(PdfError::ResourceDenied(format!(
+            "remote resource fetching is disabled for {raw_url:?}"
+        )));
+    }
+    if options.allowed_remote_hosts.is_empty() {
+        return Err(PdfError::ResourceDenied(
+            "remote fetching requires a non-empty allowed_remote_hosts allowlist".to_owned(),
+        ));
+    }
+    let parsed = Url::parse(raw_url)
+        .map_err(|e| PdfError::ResourceDenied(format!("invalid remote URL {raw_url:?}: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(PdfError::ResourceDenied(format!(
+            "disallowed remote scheme {:?}",
+            parsed.scheme()
+        )));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(PdfError::ResourceDenied(
+            "remote URLs with embedded credentials are not allowed".to_owned(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| PdfError::ResourceDenied(format!("remote URL {raw_url:?} has no host")))?;
+    let host_lower = host.to_ascii_lowercase();
+    let host_allowed = options.allowed_remote_hosts.iter().any(|allowed| {
+        let a = allowed.trim().to_ascii_lowercase();
+        !a.is_empty() && a == host_lower
+    });
+    if !host_allowed {
+        return Err(PdfError::ResourceDenied(format!(
+            "host {host:?} is not in allowed_remote_hosts"
+        )));
+    }
+
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if !matches!(port, 80 | 443) {
+        return Err(PdfError::ResourceDenied(format!(
+            "remote port {port} is not allowed (only 80 and 443)"
+        )));
+    }
+
+    // Reject literal private/loopback/link-local IPs immediately
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>()
+        && !is_public_ip(ip)
+    {
+        return Err(PdfError::ResourceDenied(format!(
+            "non-public remote IP address {ip} is not allowed"
+        )));
+    }
+
+    // Resolve hostname if possible and verify every returned address is public
+    if let Ok(addrs) = (host, port).to_socket_addrs() {
+        for addr in addrs {
+            if !is_public_ip(addr.ip()) {
+                return Err(PdfError::ResourceDenied(format!(
+                    "remote host {host:?} resolved to non-public address {}",
+                    addr.ip()
+                )));
+            }
+        }
+    }
+
+    Ok(parsed)
+}
+
+/// Returns `true` only for globally routable unicast IP addresses.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+const fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    // 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8 (loopback),
+    // 169.254.0.0/16 (link-local), 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 (multicast/reserved)
+    !(o[0] == 0
+        || o[0] == 10
+        || o[0] == 127
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 172 && (o[1] & 0b1111_0000) == 16)
+        || (o[0] == 192 && o[1] == 168)
+        || o[0] >= 224)
+}
+
+const fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    let segs = ip.segments();
+    // Unique local fc00::/7, link-local fe80::/10
+    if (segs[0] & 0xfe00) == 0xfc00 || (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    // IPv4-mapped ::ffff:0:0/96
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    true
+}
+
+/// Decodes a `data:` URI (base64 or percent-encoded) while enforcing `max_bytes`.
+pub fn decode_data_uri(uri: &str, max_bytes: usize) -> Result<ResolvedResource> {
+    let rest = uri
+        .get(5..)
+        .ok_or_else(|| PdfError::ResourceDenied("malformed data URI".to_owned()))?;
+    let (meta, payload) = rest
+        .split_once(',')
+        .ok_or_else(|| PdfError::ResourceDenied("data URI missing comma separator".to_owned()))?;
+
+    let mut is_base64 = false;
+    let mut mime = None;
+    for (idx, part) in meta.split(';').enumerate() {
+        let p = part.trim();
+        if idx == 0 && !p.is_empty() && p.contains('/') {
+            mime = Some(p.to_ascii_lowercase());
+        } else if p.eq_ignore_ascii_case("base64") {
+            is_base64 = true;
+        }
+    }
+
+    let bytes = if is_base64 {
+        let cleaned: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        // Estimate decoded size before allocating
+        let estimated = (cleaned.len() / 4).saturating_mul(3);
+        if estimated > max_bytes.saturating_add(3) {
+            return Err(PdfError::LimitExceeded(format!(
+                "data URI decoded size exceeds limit of {max_bytes} bytes"
+            )));
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(cleaned.as_bytes())
+            .map_err(|e| PdfError::Render(format!("invalid base64 in data URI: {e}")))?;
+        if decoded.len() > max_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "data URI decoded size {} exceeds limit of {max_bytes} bytes",
+                decoded.len()
+            )));
+        }
+        decoded
+    } else {
+        let decoded = percent_decode_bytes(payload.as_bytes());
+        if decoded.len() > max_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "data URI payload {} exceeds limit of {max_bytes} bytes",
+                decoded.len()
+            )));
+        }
+        decoded
+    };
+
+    Ok(ResolvedResource {
+        bytes,
+        mime_type: mime,
+        resolved_path: None,
+    })
+}
+
+fn percent_decode_bytes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'%'
+            && i + 2 < input.len()
+            && let (Some(h), Some(l)) = (hex_val(input[i + 1]), hex_val(input[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
+}
+
+const fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn guess_mime_from_path(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    guess_mime_from_ext(ext)
+}
+
+fn guess_mime_from_name(name: &str) -> Option<String> {
+    let clean = name.split(['?', '#']).next().unwrap_or(name);
+    let ext = Path::new(clean).extension()?.to_str()?;
+    guess_mime_from_ext(ext)
+}
+
+fn guess_mime_from_ext(ext: &str) -> Option<String> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png".to_owned()),
+        "jpg" | "jpeg" => Some("image/jpeg".to_owned()),
+        "svg" => Some("image/svg+xml".to_owned()),
+        "css" => Some("text/css".to_owned()),
+        "html" | "htm" => Some("text/html".to_owned()),
+        "ttf" => Some("font/ttf".to_owned()),
+        "otf" => Some("font/otf".to_owned()),
+        _ => None,
+    }
+}

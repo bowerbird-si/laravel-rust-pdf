@@ -15,6 +15,17 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+laravel-rust = { workspace = true }
+laravel-rust-pdf-core = { path = "../core", version = "0.1.0" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+flate2 = { workspace = true }
+http-body-util = "0.1"
+laravel-rust = { version = "0.2", default-features = false, features = ["minijinja"] }
+serde = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]
 workspace = true
