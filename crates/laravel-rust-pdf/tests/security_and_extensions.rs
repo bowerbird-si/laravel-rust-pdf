@@ -191,6 +191,7 @@ fn special_address_ranges_are_not_public_unicast() {
         "2620:4f:8000::1",
         "3fff::1",
         "3fff:fff::1",
+        "::ffff:8.8.8.8",
         "ff00::1",
     ] {
         assert!(!is_public_ip(ip.parse().expect("special address")), "{ip}");
@@ -200,7 +201,6 @@ fn special_address_ranges_are_not_public_unicast() {
         "100.63.255.255",
         "100.128.0.0",
         "198.20.0.0",
-        "::ffff:8.8.8.8",
         "2001:4860:4860::8888",
         "2606:4700:4700::1111",
     ] {
@@ -957,4 +957,26 @@ fn stylesheet_image_and_css_font_reads_share_chroot_policy() {
             .all(|diag| diag.message.contains("resource access denied"))
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn memory_stylesheet_deduplicates_relative_and_leading_slash_spellings() {
+    let mut resolver = MemoryResourceResolver::new();
+    resolver.insert("shared/base.css", b"p { color: #ff0000; }".to_vec());
+    resolver.insert("styles/theme.css", b"@import '../shared/base.css';".to_vec());
+
+    let mut doc = Document::new();
+    doc.set_resolver(std::sync::Arc::new(resolver));
+    doc.load_html(
+        "<link rel=stylesheet href='styles/theme.css'>\
+         <style>p { color: #0000ff; }</style>\
+         <link rel=stylesheet href='/shared/base.css'>\
+         <p>Cascade</p>",
+    );
+    let facts = PdfFacts::parse(&doc.output().expect("dedup PDF"));
+    assert!(facts.rgb_present([0, 0, 255]), "blue override should win");
+    assert!(
+        !facts.rgb_present([255, 0, 0]),
+        "/shared/base.css must deduplicate against shared/base.css"
+    );
 }

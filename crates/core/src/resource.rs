@@ -260,11 +260,7 @@ impl ResourceResolver for MemoryResourceResolver {
             return Ok(ResolvedResource {
                 bytes: bytes.clone(),
                 mime_type: guess_mime_from_name(trimmed),
-                resolved_path: Some(if candidate.is_absolute() {
-                    Path::new("/").join(key)
-                } else {
-                    key
-                }),
+                resolved_path: Some(key),
             });
         }
         // Fallback to confined local reads if chroot is configured
@@ -600,12 +596,9 @@ const fn is_public_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 const fn is_public_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_public_ipv4(v4);
-    }
     let [a, b, c, ..] = ip.segments();
-    // Global unicast only. Exclude IETF assignments (including Teredo, benchmarking
-    // and ORCHID), documentation, 6to4 and Direct Delegation AS112.
+    // Global unicast only (excludes ::ffff:0:0/96 IPv4-mapped addresses as well as
+    // IETF assignments, Teredo, benchmarking, ORCHID, documentation, 6to4, and AS112).
     matches!(a, 0x2000..=0x3fff)
         && !matches!(
             (a, b, c),
