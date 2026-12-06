@@ -17,26 +17,225 @@ php = "8.4"
 
 [environment.packages]
 "barryvdh/laravel-dompdf" = "v3.1.2"
+"dompdf/dompdf" = "v3.1.6"
+"dompdf/php-font-lib" = "1.0.2"
+"dompdf/php-svg-lib" = "1.0.2"
+"laravel/framework" = "v12.75.0"
+"symfony/http-foundation" = "v7.4.25"
 
 [regenerate]
-setup = "install-php-extensions @composer >/dev/null"
+setup = "install-php-extensions gd mbstring @composer >/dev/null && apt-get update -qq && apt-get install -y --no-install-recommends poppler-utils >/dev/null"
 command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 110
 source = "self"
 
 [parity]
 level = "partial"
 verified = 2026-12-06
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of barryvdh/laravel-dompdf"
+id = "facade"
+upstream = "Facade and service-provider binding, registration and fresh per-call document"
 status = "planned"
 core = true
+
+[[ability]]
+id = "load-html"
+upstream = "Pdf::loadHTML — HTML string and encoding"
+status = "planned"
+core = true
+
+[[ability]]
+id = "load-file"
+upstream = "Pdf::loadFile — HTML path or permitted URL"
+status = "planned"
+core = true
+
+[[ability]]
+id = "load-view"
+upstream = "Pdf::loadView — render a Laravel view with view data"
+status = "planned"
+core = true
+
+[[ability]]
+id = "base-context"
+upstream = "setBaseHost, setBasePath, setProtocol and setHttpContext, and corresponding getters"
+status = "planned"
+core = true
+
+[[ability]]
+id = "paper"
+upstream = "setPaper, getPaperSize and getPaperOrientation — named paper, custom rectangle and orientation"
+status = "planned"
+core = true
+
+[[ability]]
+id = "option-patch"
+upstream = "setOption and getOptions — update selected options"
+status = "planned"
+core = true
+
+[[ability]]
+id = "option-replace"
+upstream = "setOptions — replace options or merge with app defaults"
+status = "planned"
+core = true
+
+[[ability]]
+id = "warnings"
+upstream = "setWarnings — escalate renderer warnings to an error"
+status = "planned"
+core = false
+
+[[ability]]
+id = "metadata"
+upstream = "addInfo and HTML document metadata — PDF Info fields"
+status = "planned"
+core = true
+
+[[ability]]
+id = "encryption"
+upstream = "setEncryption — PDF passwords and permissions"
+status = "planned"
+core = false
+
+[[ability]]
+id = "render"
+upstream = "render — explicitly lay out and render the loaded document"
+status = "planned"
+core = true
+
+[[ability]]
+id = "output"
+upstream = "output — raw PDF bytes with optional compression"
+status = "planned"
+core = true
+
+[[ability]]
+id = "save"
+upstream = "save — file or Laravel storage disk"
+status = "planned"
+core = true
+
+[[ability]]
+id = "download"
+upstream = "download — HTTP attachment response"
+status = "planned"
+core = true
+
+[[ability]]
+id = "stream"
+upstream = "stream — HTTP inline response"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filename-safety"
+upstream = "download and stream — safe ASCII fallback and UTF-8 disposition"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config"
+upstream = "Published config, default options, public path and legacy defines"
+status = "planned"
+core = true
+
+[[ability]]
+id = "chroot"
+upstream = "Local resource confinement"
+status = "planned"
+core = true
+
+[[ability]]
+id = "remote-policy"
+upstream = "Remote resource opt-in and host allowlist"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html-flow"
+upstream = "HTML5 document parsing and CSS block and inline layout"
+status = "planned"
+core = true
+
+[[ability]]
+id = "lists"
+upstream = "Ordered, unordered and nested lists"
+status = "planned"
+core = true
+
+[[ability]]
+id = "tables"
+upstream = "Table layout and repeated headers on following pages"
+status = "planned"
+core = true
+
+[[ability]]
+id = "unicode-fonts"
+upstream = "UTF-8 extraction, font faces, embedding and fallback"
+status = "planned"
+core = true
+
+[[ability]]
+id = "pagination"
+upstream = "Page breaks and keep-together behaviour"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page-css"
+upstream = "Page size and margins from @page"
+status = "planned"
+core = true
+
+[[ability]]
+id = "page-counters"
+upstream = "Page numbering and generated page-margin content (standards extension)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "images"
+upstream = "PNG/JPEG files and data URIs"
+status = "planned"
+core = true
+
+[[ability]]
+id = "svg"
+upstream = "SVG image resources and basic inline SVG (standards extension)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "links"
+upstream = "Internal destinations and external URI annotations"
+status = "planned"
+core = true
+
+[[ability]]
+id = "outline"
+upstream = "Heading-based PDF outline (port extension)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "engine-access"
+upstream = "getDomPDF and backend-specific forwarded calls and getters"
+status = "planned"
+core = false
+
+[[ability]]
+id = "pdf-a"
+upstream = "PDF/A output mode"
+status = "planned"
+core = false
+
+[[ability]]
+id = "scripts"
+upstream = "Embedded PHP and PDF JavaScript options"
+status = "planned"
+core = false

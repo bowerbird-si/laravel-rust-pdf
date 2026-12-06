@@ -1,7 +1,10 @@
 #!/usr/bin/env sh
-# Regenerates conformance/fixtures from barryvdh/laravel-dompdf itself. Run through `scripts/kit parity
-# regenerate`, which uses the PHP image pinned in parity.toml.
+# Container entry point for scripts/kit parity regenerate.
 set -eu
+export LC_ALL=C TZ=UTC
 cd "$(dirname "$0")/php"
-composer install --no-interaction --no-progress --quiet
-php generate.php
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cp composer.json composer.lock "$scratch/"
+composer install --working-dir="$scratch" --prefer-dist --no-interaction --no-progress --quiet
+php generate.php "$scratch"

@@ -1,8 +1,10 @@
 laravel-rust-pdf
 Copyright (c) 2026 Bowerbird SI. MIT License (see LICENSE).
 
-This software reproduces the behaviour of, and includes code translated from, the following project.
-That code remains under the project's licence, whose notice follows.
+This software is an independent implementation based on public specifications and observed behaviour.
+It contains no code from barryvdh/laravel-dompdf (MIT), dompdf/dompdf (LGPL-2.1+),
+dompdf/php-font-lib (LGPL-2.1+), or dompdf/php-svg-lib (LGPL-3.0+).
+The upstream wrapper's MIT notice follows for credit.
 
 --------------------------------------------------------------------------------
 barryvdh/laravel-dompdf v3.1.2

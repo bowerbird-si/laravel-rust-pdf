@@ -1,0 +1,446 @@
+{
+    "group": "adapter",
+    "cases": [
+        {
+            "id": "published-config",
+            "ability": "config",
+            "op": "config",
+            "input": {},
+            "php": {
+                "published": {
+                    "show_warnings": false,
+                    "public_path": null,
+                    "convert_entities": true,
+                    "options": {
+                        "font_dir": "<storage>/fonts",
+                        "font_cache": "<storage>/fonts",
+                        "temp_dir": "<system-temp>",
+                        "chroot": "<app>",
+                        "allowed_protocols": {
+                            "data://": {
+                                "rules": []
+                            },
+                            "file://": {
+                                "rules": []
+                            },
+                            "http://": {
+                                "rules": []
+                            },
+                            "https://": {
+                                "rules": []
+                            }
+                        },
+                        "artifactPathValidation": null,
+                        "log_output_file": null,
+                        "enable_font_subsetting": false,
+                        "pdf_backend": "CPDF",
+                        "default_media_type": "screen",
+                        "default_paper_size": "a4",
+                        "default_paper_orientation": "portrait",
+                        "default_font": "serif",
+                        "dpi": 96,
+                        "enable_php": false,
+                        "enable_javascript": true,
+                        "enable_remote": false,
+                        "allowed_remote_hosts": null,
+                        "font_height_ratio": 1.1,
+                        "enable_html5_parser": true
+                    }
+                },
+                "effective_remote_enabled": false
+            }
+        },
+        {
+            "id": "facade-fresh-document",
+            "ability": "facade",
+            "op": "fresh",
+            "input": {},
+            "php": {
+                "same_instance": false,
+                "second_orientation": "portrait"
+            }
+        },
+        {
+            "id": "base-settings",
+            "ability": "base-context",
+            "op": "base",
+            "input": {
+                "host": "fixture.invalid",
+                "protocol": "https://",
+                "path": "/assets/",
+                "timeout": 2
+            },
+            "php": {
+                "host": "fixture.invalid",
+                "protocol": "https://",
+                "path": "/assets/",
+                "timeout": 2,
+                "remote_enabled": false
+            }
+        },
+        {
+            "id": "load-raw",
+            "ability": "load-html",
+            "op": "render",
+            "input": {
+                "html": "<p>Raw document</p>",
+                "text_probes": [
+                    "Raw document"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Raw document": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "load-from-file",
+            "ability": "load-file",
+            "op": "load_file",
+            "input": {
+                "html": "<p>Local document</p>",
+                "text_probes": [
+                    "Local document"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Local document": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "load-from-view",
+            "ability": "load-view",
+            "op": "load_view",
+            "input": {
+                "template": "<p>Report {{ $name }} {{ $suffix }}</p>",
+                "data": {
+                    "name": "Sample"
+                },
+                "merge_data": {
+                    "name": "Default",
+                    "suffix": "record"
+                },
+                "text_probes": [
+                    "Report Sample record"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Report Sample record": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "remote-disabled",
+            "ability": "remote-policy",
+            "op": "denied_remote",
+            "input": {},
+            "php": {
+                "allowed": false
+            }
+        },
+        {
+            "id": "file-outside-chroot",
+            "ability": "chroot",
+            "op": "denied_file",
+            "input": {},
+            "php": {
+                "allowed": false
+            }
+        },
+        {
+            "id": "options-patch",
+            "ability": "option-patch",
+            "op": "options",
+            "input": {
+                "options": {
+                    "dpi": 120,
+                    "default_font": "monospace"
+                }
+            },
+            "php": {
+                "dpi": 120,
+                "font": "monospace",
+                "default_paper": "a4"
+            }
+        },
+        {
+            "id": "options-replace",
+            "ability": "option-replace",
+            "op": "options",
+            "input": {
+                "options": {
+                    "default_font": "monospace"
+                },
+                "replace_options": {
+                    "dpi": 120
+                }
+            },
+            "php": {
+                "dpi": 120,
+                "font": "serif",
+                "default_paper": "letter"
+            }
+        },
+        {
+            "id": "options-merge-config",
+            "ability": "option-replace",
+            "op": "options",
+            "input": {
+                "options": {
+                    "default_font": "monospace"
+                },
+                "replace_options": {
+                    "dpi": 120
+                },
+                "merge_defaults": true
+            },
+            "php": {
+                "dpi": 120,
+                "font": "serif",
+                "default_paper": "a4"
+            }
+        },
+        {
+            "id": "info-caller-fields",
+            "ability": "metadata",
+            "op": "render",
+            "input": {
+                "html": "<p>Metadata specimen</p>",
+                "info": {
+                    "Title": "Résumé specimen",
+                    "Author": "Example Studio",
+                    "Subject": "Quarterly sample",
+                    "Keywords": "fixture, sample",
+                    "Creator": "Fixture Authoring",
+                    "Producer": "Fixture Producer"
+                },
+                "inspect_info": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "info": {
+                        "Title": "Résumé specimen",
+                        "Author": "Example Studio",
+                        "Subject": "Quarterly sample",
+                        "Keywords": "fixture, sample",
+                        "Creator": "Fixture Authoring",
+                        "Producer": "Fixture Producer"
+                    }
+                }
+            }
+        },
+        {
+            "id": "save-local",
+            "ability": "save",
+            "op": "save",
+            "input": {
+                "mode": "local"
+            },
+            "php": {
+                "chainable": true,
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "save-explicit-disk",
+            "ability": "save",
+            "op": "save",
+            "input": {
+                "mode": "explicit_disk"
+            },
+            "php": {
+                "chainable": true,
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "save-default-disk",
+            "ability": "save",
+            "op": "save",
+            "input": {
+                "mode": "default_disk"
+            },
+            "php": {
+                "chainable": true,
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "warnings-off",
+            "ability": "warnings",
+            "op": "warnings",
+            "input": {
+                "show": false,
+                "html": "<p>Missing illustration</p><img src=\"missing.png\">"
+            },
+            "php": {
+                "warning_error": false,
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "warnings-on",
+            "ability": "warnings",
+            "op": "warnings",
+            "input": {
+                "show": true,
+                "html": "<p>Missing illustration</p><img src=\"missing.png\">"
+            },
+            "php": {
+                "warning_error": true
+            }
+        },
+        {
+            "id": "output-uncompressed",
+            "ability": "output",
+            "op": "render",
+            "input": {
+                "output_options": {
+                    "compress": 0
+                },
+                "text_probes": [
+                    "Paper specimen"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Paper specimen": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "load-file-default-protocol",
+            "ability": "load-file",
+            "op": "load_file_default_protocol",
+            "input": {
+                "html": "<p>Local document</p>"
+            },
+            "php": {
+                "allowed": false
+            }
+        }
+    ]
+}

@@ -1,0 +1,93 @@
+{
+  "cases": [
+    {
+      "id": "stream-default",
+      "ability": "stream",
+      "op": "stream",
+      "input": {}
+    },
+    {
+      "id": "stream-ascii-spaces",
+      "ability": "stream",
+      "op": "stream",
+      "input": {
+        "filename": "Example report.pdf"
+      }
+    },
+    {
+      "id": "stream-unicode",
+      "ability": "stream",
+      "op": "stream",
+      "input": {
+        "filename": "Résumé été.pdf"
+      }
+    },
+    {
+      "id": "download-default",
+      "ability": "download",
+      "op": "download",
+      "input": {}
+    },
+    {
+      "id": "download-ascii-spaces",
+      "ability": "download",
+      "op": "download",
+      "input": {
+        "filename": "Example report.pdf"
+      }
+    },
+    {
+      "id": "download-unicode",
+      "ability": "download",
+      "op": "download",
+      "input": {
+        "filename": "Résumé été.pdf"
+      }
+    },
+    {
+      "id": "download-percent",
+      "ability": "filename-safety",
+      "op": "download",
+      "input": {
+        "filename": "100% sample.pdf",
+        "probe_filename_rejection": true
+      }
+    },
+    {
+      "id": "download-quoted",
+      "ability": "filename-safety",
+      "op": "download",
+      "input": {
+        "filename": "A \"quoted\" report.pdf",
+        "probe_filename_rejection": true
+      }
+    },
+    {
+      "id": "download-forward-slash",
+      "ability": "filename-safety",
+      "op": "download",
+      "input": {
+        "filename": "folder/report.pdf",
+        "probe_filename_rejection": true
+      }
+    },
+    {
+      "id": "download-backslash",
+      "ability": "filename-safety",
+      "op": "download",
+      "input": {
+        "filename": "folder\\report.pdf",
+        "probe_filename_rejection": true
+      }
+    },
+    {
+      "id": "download-line-break",
+      "ability": "filename-safety",
+      "op": "download",
+      "input": {
+        "filename": "bad\r\nname.pdf",
+        "probe_filename_rejection": true
+      }
+    }
+  ]
+}

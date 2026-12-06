@@ -1,0 +1,614 @@
+{
+  "cases": [
+    {
+      "id": "paper-a0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a1",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a1",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a2",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a2",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a3",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a3",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a4",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a4",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a5",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a5",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a6",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a6",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a7",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a7",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a8",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a8",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a9",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a9",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a10",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a10",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b1",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b1",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b2",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b2",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b3",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b3",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b4",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b4",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b5",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b5",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b6",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b6",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b7",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b7",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b8",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b8",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b9",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b9",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-b10",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "b10",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c1",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c1",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c2",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c2",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c3",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c3",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c4",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c4",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c5",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c5",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c6",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c6",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c7",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c7",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c8",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c8",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c9",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c9",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-c10",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "c10",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-letter",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "letter",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-legal",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "legal",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ledger",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ledger",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-tabloid",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "tabloid",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-executive",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "executive",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-folio",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "folio",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-statement",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "statement",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-a4-landscape",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "a4",
+        "orientation": "landscape",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-letter-landscape",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "letter",
+        "orientation": "landscape",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-uppercase",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "A4",
+        "orientation": "portrait",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-unknown",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "unknown-size",
+        "orientation": "portrait",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ledger-landscape",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ledger",
+        "orientation": "landscape",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-custom-origin",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": [
+          12,
+          24,
+          312,
+          424
+        ],
+        "orientation": "portrait",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-custom-landscape",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": [
+          0,
+          0,
+          300,
+          400
+        ],
+        "orientation": "landscape",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-default",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-4a0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "4a0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-2a0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "2a0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ra0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ra0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ra1",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ra1",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ra2",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ra2",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ra3",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ra3",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-ra4",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "ra4",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-sra0",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "sra0",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-sra1",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "sra1",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-sra2",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "sra2",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-sra3",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "sra3",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-sra4",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "sra4",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-half-letter",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "half-letter",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-commercial-10-envelope",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "commercial #10 envelope",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-catalog-10-1-2-envelope",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "catalog #10 1/2 envelope",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-8-5x11",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "8.5x11",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-8-5x14",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "8.5x14",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    },
+    {
+      "id": "paper-11x17",
+      "ability": "paper",
+      "op": "render",
+      "input": {
+        "paper": "11x17",
+        "html": "<style>body{margin:0}</style><p>X</p>"
+      }
+    }
+  ]
+}

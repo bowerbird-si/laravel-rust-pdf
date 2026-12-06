@@ -1,22 +1,22 @@
-# Conformance
+# PHP conformance oracle
 
-PHP is the oracle. The pinned PHP project in `php/` runs every case in `cases/` through
-barryvdh/laravel-dompdf and writes the results to `fixtures/`. The Rust tests compare the package's
-output with those fixtures.
+The PHP oracle installs the exact Composer lock and runs the synthetic inputs in `cases/` against
+`barryvdh/laravel-dompdf`. It uses a fresh Laravel application per case. Poppler reads the emitted
+PDFs in temporary storage to measure page bounds, text, metadata and resources. The generator
+also observes Laravel's HTTP headers and file writes. Only JSON facts are committed. The PDFs,
+installed dependencies and temporary application files are deleted after the run.
 
-```text
-conformance/
-├── cases/       inputs, one case per call or scenario, each with a stable id
-├── php/         the Composer project that pins barryvdh/laravel-dompdf v3.1.2
-├── fixtures/    PHP's output, generated and committed, with provenance
-└── generate.sh  the regeneration command named in parity.toml
-```
-
-Regenerate in the pinned image (`[environment] image` in `parity.toml`), then compare:
+Use the Docker image and setup pinned in `parity.toml`:
 
 ```sh
-scripts/kit parity regenerate
-scripts/kit parity check     # fails if the committed fixtures differ from what PHP generates
+./scripts/kit parity regenerate
+./scripts/kit parity check
 ```
 
-Never edit a fixture by hand. The php-parity skill describes cases, diffs and differences from PHP.
+The kit installs the PHP extensions, Composer and the Poppler command-line readers before invoking
+`./conformance/generate.sh`. The output manifest records the runtime, dependency versions and the
+case count. Never edit generated JSON by hand. To add an observation, edit the synthetic cases or
+the generator, then regenerate twice and check the diff.
+
+Session 2 uses the spec, the JSON inputs and the fixture facts. The PHP oracle is not a source
+reference for the Rust implementation. See [the fixture contract](../design/SPEC.md#8-conformance-contract).

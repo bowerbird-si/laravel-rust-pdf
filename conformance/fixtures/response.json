@@ -1,0 +1,301 @@
+{
+    "group": "response",
+    "cases": [
+        {
+            "id": "stream-default",
+            "ability": "stream",
+            "op": "stream",
+            "input": {},
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "inline; filename=document.pdf",
+                    "content_length": null
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "stream-ascii-spaces",
+            "ability": "stream",
+            "op": "stream",
+            "input": {
+                "filename": "Example report.pdf"
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "inline; filename=\"Example report.pdf\"",
+                    "content_length": null
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "stream-unicode",
+            "ability": "stream",
+            "op": "stream",
+            "input": {
+                "filename": "Résumé été.pdf"
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "inline; filename=\"Resume ete.pdf\"; filename*=utf-8''R%C3%A9sum%C3%A9%20%C3%A9t%C3%A9.pdf",
+                    "content_length": null
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "download-default",
+            "ability": "download",
+            "op": "download",
+            "input": {},
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "attachment; filename=document.pdf",
+                    "content_length": {
+                        "matches_body": true
+                    }
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "download-ascii-spaces",
+            "ability": "download",
+            "op": "download",
+            "input": {
+                "filename": "Example report.pdf"
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "attachment; filename=\"Example report.pdf\"",
+                    "content_length": {
+                        "matches_body": true
+                    }
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "download-unicode",
+            "ability": "download",
+            "op": "download",
+            "input": {
+                "filename": "Résumé été.pdf"
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "attachment; filename=\"Resume ete.pdf\"; filename*=utf-8''R%C3%A9sum%C3%A9%20%C3%A9t%C3%A9.pdf",
+                    "content_length": {
+                        "matches_body": true
+                    }
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "download-percent",
+            "ability": "filename-safety",
+            "op": "download",
+            "input": {
+                "filename": "100% sample.pdf",
+                "probe_filename_rejection": true
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "attachment; filename=\"100 sample.pdf\"; filename*=utf-8''100%25%20sample.pdf",
+                    "content_length": {
+                        "matches_body": true
+                    }
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "download-quoted",
+            "ability": "filename-safety",
+            "op": "download",
+            "input": {
+                "filename": "A \"quoted\" report.pdf",
+                "probe_filename_rejection": true
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "attachment; filename=\"A \\\"quoted\\\" report.pdf\"",
+                    "content_length": {
+                        "matches_body": true
+                    }
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "id": "download-forward-slash",
+            "ability": "filename-safety",
+            "op": "download",
+            "input": {
+                "filename": "folder/report.pdf",
+                "probe_filename_rejection": true
+            },
+            "php": {
+                "rejected": true
+            }
+        },
+        {
+            "id": "download-backslash",
+            "ability": "filename-safety",
+            "op": "download",
+            "input": {
+                "filename": "folder\\report.pdf",
+                "probe_filename_rejection": true
+            },
+            "php": {
+                "rejected": true
+            }
+        },
+        {
+            "id": "download-line-break",
+            "ability": "filename-safety",
+            "op": "download",
+            "input": {
+                "filename": "bad\r\nname.pdf",
+                "probe_filename_rejection": true
+            },
+            "php": {
+                "response": {
+                    "status": 200,
+                    "content_type": "application/pdf",
+                    "content_disposition": "attachment; filename=\"bad name.pdf\"; filename*=utf-8''bad%0D%0Aname.pdf",
+                    "content_length": {
+                        "matches_body": true
+                    }
+                },
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ]
+                }
+            }
+        }
+    ]
+}

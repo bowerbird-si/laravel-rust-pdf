@@ -1,0 +1,197 @@
+{
+  "cases": [
+    {
+      "id": "published-config",
+      "ability": "config",
+      "op": "config",
+      "input": {}
+    },
+    {
+      "id": "facade-fresh-document",
+      "ability": "facade",
+      "op": "fresh",
+      "input": {}
+    },
+    {
+      "id": "base-settings",
+      "ability": "base-context",
+      "op": "base",
+      "input": {
+        "host": "fixture.invalid",
+        "protocol": "https://",
+        "path": "/assets/",
+        "timeout": 2
+      }
+    },
+    {
+      "id": "load-raw",
+      "ability": "load-html",
+      "op": "render",
+      "input": {
+        "html": "<p>Raw document</p>",
+        "text_probes": [
+          "Raw document"
+        ]
+      }
+    },
+    {
+      "id": "load-from-file",
+      "ability": "load-file",
+      "op": "load_file",
+      "input": {
+        "html": "<p>Local document</p>",
+        "text_probes": [
+          "Local document"
+        ]
+      }
+    },
+    {
+      "id": "load-from-view",
+      "ability": "load-view",
+      "op": "load_view",
+      "input": {
+        "template": "<p>Report {{ $name }} {{ $suffix }}</p>",
+        "data": {
+          "name": "Sample"
+        },
+        "merge_data": {
+          "name": "Default",
+          "suffix": "record"
+        },
+        "text_probes": [
+          "Report Sample record"
+        ]
+      }
+    },
+    {
+      "id": "remote-disabled",
+      "ability": "remote-policy",
+      "op": "denied_remote",
+      "input": {}
+    },
+    {
+      "id": "file-outside-chroot",
+      "ability": "chroot",
+      "op": "denied_file",
+      "input": {}
+    },
+    {
+      "id": "options-patch",
+      "ability": "option-patch",
+      "op": "options",
+      "input": {
+        "options": {
+          "dpi": 120,
+          "default_font": "monospace"
+        }
+      }
+    },
+    {
+      "id": "options-replace",
+      "ability": "option-replace",
+      "op": "options",
+      "input": {
+        "options": {
+          "default_font": "monospace"
+        },
+        "replace_options": {
+          "dpi": 120
+        }
+      }
+    },
+    {
+      "id": "options-merge-config",
+      "ability": "option-replace",
+      "op": "options",
+      "input": {
+        "options": {
+          "default_font": "monospace"
+        },
+        "replace_options": {
+          "dpi": 120
+        },
+        "merge_defaults": true
+      }
+    },
+    {
+      "id": "info-caller-fields",
+      "ability": "metadata",
+      "op": "render",
+      "input": {
+        "html": "<p>Metadata specimen</p>",
+        "info": {
+          "Title": "Résumé specimen",
+          "Author": "Example Studio",
+          "Subject": "Quarterly sample",
+          "Keywords": "fixture, sample",
+          "Creator": "Fixture Authoring",
+          "Producer": "Fixture Producer"
+        },
+        "inspect_info": true
+      }
+    },
+    {
+      "id": "save-local",
+      "ability": "save",
+      "op": "save",
+      "input": {
+        "mode": "local"
+      }
+    },
+    {
+      "id": "save-explicit-disk",
+      "ability": "save",
+      "op": "save",
+      "input": {
+        "mode": "explicit_disk"
+      }
+    },
+    {
+      "id": "save-default-disk",
+      "ability": "save",
+      "op": "save",
+      "input": {
+        "mode": "default_disk"
+      }
+    },
+    {
+      "id": "warnings-off",
+      "ability": "warnings",
+      "op": "warnings",
+      "input": {
+        "show": false,
+        "html": "<p>Missing illustration</p><img src=\"missing.png\">"
+      }
+    },
+    {
+      "id": "warnings-on",
+      "ability": "warnings",
+      "op": "warnings",
+      "input": {
+        "show": true,
+        "html": "<p>Missing illustration</p><img src=\"missing.png\">"
+      }
+    },
+    {
+      "id": "output-uncompressed",
+      "ability": "output",
+      "op": "render",
+      "input": {
+        "output_options": {
+          "compress": 0
+        },
+        "text_probes": [
+          "Paper specimen"
+        ]
+      }
+    },
+    {
+      "id": "load-file-default-protocol",
+      "ability": "load-file",
+      "op": "load_file_default_protocol",
+      "input": {
+        "html": "<p>Local document</p>"
+      }
+    }
+  ]
+}

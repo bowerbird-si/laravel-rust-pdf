@@ -1,0 +1,612 @@
+{
+    "group": "html",
+    "cases": [
+        {
+            "id": "headings-and-inline",
+            "ability": "html-flow",
+            "op": "render",
+            "input": {
+                "html": "<h1>Heading One</h1><h2>Heading Two</h2><h3>Heading Three</h3><h4>Heading Four</h4><h5>Heading Five</h5><h6>Heading Six</h6><p><strong>Strong</strong>, <em>Emphasis</em>, <u>Underline</u>, <s>Strike</s>, <code>literal</code> and <span style='color: #242424'>span text</span>.</p><hr><blockquote>Callout text</blockquote><pre>line one\n  line two</pre>",
+                "text_probes": [
+                    "Heading One",
+                    "Heading Two",
+                    "Heading Three",
+                    "Heading Four",
+                    "Heading Five",
+                    "Heading Six",
+                    "Strong",
+                    "Emphasis",
+                    "Underline",
+                    "Strike",
+                    "literal",
+                    "span text",
+                    "Callout text",
+                    "line one line two"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Heading One": [
+                            1
+                        ],
+                        "Heading Two": [
+                            1
+                        ],
+                        "Heading Three": [
+                            1
+                        ],
+                        "Heading Four": [
+                            1
+                        ],
+                        "Heading Five": [
+                            1
+                        ],
+                        "Heading Six": [
+                            1
+                        ],
+                        "Strong": [
+                            1
+                        ],
+                        "Emphasis": [
+                            1
+                        ],
+                        "Underline": [
+                            1
+                        ],
+                        "Strike": [
+                            1
+                        ],
+                        "literal": [
+                            1
+                        ],
+                        "span text": [
+                            1
+                        ],
+                        "Callout text": [
+                            1
+                        ],
+                        "line one line two": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "html5-recovery",
+            "ability": "html-flow",
+            "op": "render",
+            "input": {
+                "html": "<p>First paragraph<p>Second paragraph &amp; text",
+                "text_probes": [
+                    "First paragraph",
+                    "Second paragraph & text"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "First paragraph": [
+                            1
+                        ],
+                        "Second paragraph & text": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "nested-list",
+            "ability": "lists",
+            "op": "render",
+            "input": {
+                "html": "<ol start='3'><li>First item<ul><li>Nested item</li></ul></li><li>Second item</li></ol>",
+                "text_probes": [
+                    "3. First item",
+                    "Nested item",
+                    "4. Second item"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "3. First item": [
+                            1
+                        ],
+                        "Nested item": [
+                            1
+                        ],
+                        "4. Second item": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "table-header-repeats",
+            "ability": "tables",
+            "op": "render",
+            "input": {
+                "html": "<style>@page {size: 240pt 180pt;margin: 12pt} table {width:100%;border-collapse:collapse} th,td {border:1pt solid black;padding:4pt;height:25pt}</style><table><colgroup><col style='width:60%'><col></colgroup><thead><tr><th>Report key</th><th>Count</th></tr></thead><tbody><tr><td>Entry 01</td><td>1</td></tr><tr><td>Entry 02</td><td>2</td></tr><tr><td>Entry 03</td><td>3</td></tr><tr><td>Entry 04</td><td>4</td></tr><tr><td>Entry 05</td><td>5</td></tr><tr><td>Entry 06</td><td>6</td></tr></tbody></table>",
+                "text_probes": [
+                    "Report key",
+                    "Entry 01",
+                    "Entry 06"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 2,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            240,
+                            180
+                        ],
+                        [
+                            0,
+                            0,
+                            240,
+                            180
+                        ]
+                    ],
+                    "text_pages": {
+                        "Report key": [
+                            1,
+                            2
+                        ],
+                        "Entry 01": [
+                            1
+                        ],
+                        "Entry 06": [
+                            2
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "utf8-accents",
+            "ability": "unicode-fonts",
+            "op": "render",
+            "input": {
+                "html": "<p style='font-family: DejaVu Sans'>Café déjà vu — coût £7 et 10 €</p>",
+                "text_probes": [
+                    "Café déjà vu — coût £7 et 10 €"
+                ],
+                "inspect_fonts": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Café déjà vu — coût £7 et 10 €": [
+                            1
+                        ]
+                    },
+                    "embedded_font_with_unicode": true
+                }
+            }
+        },
+        {
+            "id": "explicit-breaks",
+            "ability": "pagination",
+            "op": "render",
+            "input": {
+                "html": "<p>First page</p><p style='page-break-before:always'>Second page</p><p style='page-break-after:always'>End of second</p><p>Third page</p>",
+                "text_probes": [
+                    "First page",
+                    "Second page",
+                    "End of second",
+                    "Third page"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 3,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ],
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ],
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "First page": [
+                            1
+                        ],
+                        "Second page": [
+                            2
+                        ],
+                        "End of second": [
+                            2
+                        ],
+                        "Third page": [
+                            3
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "avoid-break",
+            "ability": "pagination",
+            "op": "render",
+            "input": {
+                "html": "<style>@page {size:180pt 120pt;margin:10pt} body,p{margin:0}</style><div style='height:75pt'>Filler line</div><div style='page-break-inside:avoid'><p>Grouped alpha</p><p>Grouped beta</p></div>",
+                "text_probes": [
+                    "Filler line",
+                    "Grouped alpha",
+                    "Grouped beta"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 2,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            180,
+                            120
+                        ],
+                        [
+                            0,
+                            0,
+                            180,
+                            120
+                        ]
+                    ],
+                    "text_pages": {
+                        "Filler line": [
+                            1
+                        ],
+                        "Grouped alpha": [
+                            2
+                        ],
+                        "Grouped beta": [
+                            2
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "page-margin-box",
+            "ability": "page-css",
+            "op": "render",
+            "input": {
+                "html": "<style>@page {size: 300pt 420pt; margin: 54pt 36pt;} body {margin:0} p {margin:0; font:12pt Helvetica}</style><p>MarginProbe</p>",
+                "position_probe": "MarginProbe",
+                "text_probes": [
+                    "MarginProbe"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            300,
+                            420
+                        ]
+                    ],
+                    "text_pages": {
+                        "MarginProbe": [
+                            1
+                        ]
+                    },
+                    "first_position_pt": {
+                        "left": 36,
+                        "top": 57.11
+                    }
+                }
+            }
+        },
+        {
+            "id": "page-css-overrides-api",
+            "ability": "page-css",
+            "op": "render",
+            "input": {
+                "paper": "letter",
+                "orientation": "landscape",
+                "html": "<style>@page {size: 300pt 420pt; margin: 10pt}</style><p>Custom page</p>",
+                "text_probes": [
+                    "Custom page"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            300,
+                            420
+                        ]
+                    ],
+                    "text_pages": {
+                        "Custom page": [
+                            1
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "page-margin-counter",
+            "ability": "page-counters",
+            "op": "render",
+            "input": {
+                "html": "<style>@page {margin:30pt; @bottom-center {content: 'Sheet ' counter(page)}}</style><p>Counter specimen</p><p style='page-break-before:always'>Next sheet</p>",
+                "text_probes": [
+                    "Sheet 1",
+                    "Sheet 2",
+                    "Counter specimen",
+                    "Next sheet"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 2,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ],
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Sheet 1": [],
+                        "Sheet 2": [],
+                        "Counter specimen": [
+                            1
+                        ],
+                        "Next sheet": [
+                            2
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "id": "link-destinations",
+            "ability": "links",
+            "op": "render",
+            "input": {
+                "html": "<p><a href='#destination'>Jump</a> <a href='https://example.invalid/report'>External</a></p><h2 id='destination'>Destination</h2>",
+                "text_probes": [
+                    "Jump",
+                    "External",
+                    "Destination"
+                ],
+                "inspect_urls": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Jump": [
+                            1
+                        ],
+                        "External": [
+                            1
+                        ],
+                        "Destination": [
+                            1
+                        ]
+                    },
+                    "annotation_urls": [
+                        "https://example.invalid/report"
+                    ]
+                }
+            }
+        },
+        {
+            "id": "raster-images",
+            "ability": "images",
+            "op": "render",
+            "input": {
+                "html": "<p>Raster specimen</p><img src=\"image.png\"><img src=\"image.jpg\"><img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII=\">",
+                "assets": {
+                    "image.png": "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII=",
+                    "image.jpg": "/9j/4AAQSkZJRgABAQEAYABgAAD//gA+Q1JFQVRPUjogZ2QtanBlZyB2MS4wICh1c2luZyBJSkcgSlBFRyB2NjIpLCBkZWZhdWx0IHF1YWxpdHkK/9sAQwAIBgYHBgUIBwcHCQkICgwUDQwLCwwZEhMPFB0aHx4dGhwcICQuJyAiLCMcHCg3KSwwMTQ0NB8nOT04MjwuMzQy/9sAQwEJCQkMCwwYDQ0YMiEcITIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy/8AAEQgAAwAFAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A42iiivdPnz//2Q=="
+                },
+                "inspect_images": true,
+                "text_probes": [
+                    "Raster specimen"
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Raster specimen": [
+                            1
+                        ]
+                    },
+                    "image_count": 3
+                }
+            }
+        },
+        {
+            "id": "inline-svg",
+            "ability": "svg",
+            "op": "render",
+            "input": {
+                "html": "<p>Vector specimen</p><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"16\" viewBox=\"0 0 32 16\"><rect width=\"32\" height=\"16\" fill=\"navy\"/></svg>",
+                "text_probes": [
+                    "Vector specimen"
+                ],
+                "rgb_probe": [
+                    0,
+                    0,
+                    128
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Vector specimen": [
+                            1
+                        ]
+                    },
+                    "rgb_present": false
+                }
+            }
+        },
+        {
+            "id": "svg-image",
+            "ability": "svg",
+            "op": "render",
+            "input": {
+                "html": "<p>Vector file</p><img src=\"image.svg\">",
+                "assets": {
+                    "image.svg": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDMyIDE2Ij48cmVjdCB3aWR0aD0iMzIiIGhlaWdodD0iMTYiIGZpbGw9Im5hdnkiLz48L3N2Zz4="
+                },
+                "text_probes": [
+                    "Vector file"
+                ],
+                "rgb_probe": [
+                    0,
+                    0,
+                    128
+                ]
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Vector file": [
+                            1
+                        ]
+                    },
+                    "rgb_present": true
+                }
+            }
+        }
+    ]
+}

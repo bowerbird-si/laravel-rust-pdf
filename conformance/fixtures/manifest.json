@@ -1,0 +1,22 @@
+{
+    "format_version": 1,
+    "generated_by": {
+        "generator": "conformance/php/generate.php",
+        "php": "8.4.27",
+        "packages": {
+            "barryvdh/laravel-dompdf": "v3.1.2",
+            "dompdf/dompdf": "v3.1.6",
+            "dompdf/php-font-lib": "1.0.2",
+            "dompdf/php-svg-lib": "1.0.2",
+            "laravel/framework": "v12.75.0",
+            "symfony/http-foundation": "v7.4.25"
+        }
+    },
+    "files": [
+        "adapter.json",
+        "html.json",
+        "paper.json",
+        "response.json"
+    ],
+    "case_count": 110
+}
