@@ -66,3 +66,9 @@ Diagnose `PdfError` variants, blocked assets, paper-size mismatches, font fallba
 
 - **Cause:** One of the conservative defaults in `ResourceLimits` was reached (for example `max_decoded_image_bytes = 64 MiB` across all images, `max_asset_requests = 128`, `max_draw_ops = 500,000`, or `max_output_bytes = 64 MiB`). Note that image memory is budgeted before decoding using `width * height * (native_bpp + 8)`.
 - **Fix:** Downscale oversized images before embedding or raise only the specific field you need on `pdf.options_mut().limits` for trusted internal reports.
+
+## Next steps
+
+- Review chroot, remote-fetch, and resource limit defaults in [Security and limits](security.md).
+- Compare DomPDF behavior and traps in [Migrating from PHP](migrating-from-php.md).
+- Copy tested rendering workflows from the [Cookbook](cookbook.md).

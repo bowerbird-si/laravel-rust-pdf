@@ -117,3 +117,9 @@ Every diverged ability is also tracked in [`parity.toml`](../parity.toml) alongs
 2. **Pre-render vs post-render `add_info`:** Calling `add_info("Title", ...)` before `render()` is overridden if the HTML contains `<title>`. Call `add_info` after `render()` to force an override.
 3. **Relative assets require both `chroot` and base path:** Setting `set_base_path` (or `PDF_PUBLIC_PATH`) controls URL resolution only; it does not grant permission. Also include that directory in `PDF_CHROOT`.
 4. **Blocking async workers:** PHP-FPM runs one request per process; in Tokio-based Laravel for Rust apps, wrap large PDF renders in `tokio::task::spawn_blocking` (see [Laravel integration](laravel.md#offloading-cpu-bound-rendering-in-async-handlers)).
+
+## Next steps
+
+- Review CSS Paged Media, `@page` margin boxes, and fonts in [Layout and styling](layout-and-styling.md).
+- Configure `PdfServiceProvider`, storage disks, and HTTP responses in [Laravel integration](laravel.md).
+- Copy tested recipes from the [Cookbook](cookbook.md) or diagnose errors in [Troubleshooting](troubleshooting.md).
