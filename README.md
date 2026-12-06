@@ -1,18 +1,18 @@
 # laravel-rust-pdf
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-pdf/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-pdf/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20110%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-pdf/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-pdf/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/laravel-rust-pdf?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/laravel-rust-pdf) [![docs.rs](https://img.shields.io/docsrs/laravel-rust-pdf?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/laravel-rust-pdf) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20110%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
 Rust port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dompdf): render HTML to PDF in Laravel for Rust. Community package, not affiliated with Laravel.
 
-**Status:** in development, not released yet.
+**Status:** alpha (`v0.1.0` on crates.io). Independent pure-Rust MIT HTML5 + CSS Paged Media to PDF 1.7 engine with full PHP parity against `barryvdh/laravel-dompdf` v3.1.2.
 
 ## Quick start
 
 ```toml
 [dependencies]
-laravel-rust-pdf = { git = "https://github.com/bowerbird-si/laravel-rust-pdf" }
+laravel-rust-pdf = "0.1"
 ```
 
 ```rust

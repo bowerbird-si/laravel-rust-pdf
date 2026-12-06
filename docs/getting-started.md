@@ -4,11 +4,17 @@ This guide shows how to install `laravel-rust-pdf`, register `PdfServiceProvider
 
 ## Install
 
-Add the crate to your `Cargo.toml`:
+Add the crate from crates.io:
+
+```sh
+cargo add laravel-rust-pdf
+```
+
+Or add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-pdf = { git = "https://github.com/bowerbird-si/laravel-rust-pdf" }
+laravel-rust-pdf = "0.1"
 ```
 
 If you want only the framework-free engine without Laravel, depend on `laravel-rust-pdf-core` instead.
