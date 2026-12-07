@@ -16,22 +16,22 @@ Community package, not affiliated with Laravel.
 
 | If you want to… | Read |
 | --- | --- |
-| Configure paper sizes, `@page` margins, fonts, SVG, metadata, and bookmarks | [Layout and styling](layout-and-styling.md) |
+| Configure paper sizes, `@page` margins, fonts, CSS background images, SVG, metadata, and bookmarks | [Layout and styling](layout-and-styling.md) |
 | Render Laravel views, return HTTP responses, and save to storage disks | [Laravel integration](laravel.md) |
-| Configure `chroot`, custom SSRF-safe resolvers, and `ResourceLimits` quotas | [Security and resource limits](security.md) |
+| Configure `chroot`, SSRF-safe resolvers, `ResourceLimits`, and background tile caps | [Security and resource limits](security.md) |
 
 ## Recipes and troubleshooting
 
 | If you want to… | Read |
 | --- | --- |
-| Follow complete, tested end-to-end patterns for invoices, reports, and custom resolvers | [Cookbook](cookbook.md) |
-| Diagnose `PdfError` variants, missing assets, font fallbacks, and paper defaults | [Troubleshooting](troubleshooting.md) |
+| Follow complete, tested patterns for invoices, background banners, reports, and custom resolvers | [Cookbook](cookbook.md) |
+| Diagnose `PdfError` variants, missing assets, skipped backgrounds, font fallbacks, and paper defaults | [Troubleshooting](troubleshooting.md) |
 
 ## Migration
 
 | If you want to… | Read |
 | --- | --- |
-| Map `barryvdh/laravel-dompdf` methods and `config/dompdf.php` keys to Rust | [Migrating from PHP](migrating-from-php.md) |
+| Map `barryvdh/laravel-dompdf` to Rust, review PHP differences, or upgrade from 0.1 to 0.2 | [Migrating from PHP](migrating-from-php.md) |
 
 ## Crates and design documents
 

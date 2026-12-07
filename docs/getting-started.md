@@ -100,20 +100,20 @@ Once booted, mint an independent document per request using `PdfFactory::from_ap
 | `PDF_DISK` | unset | Default Laravel storage disk name for `save_async(path, None)`. |
 | `PDF_CHROOT` | empty | Path-list (`:` on Unix, `;` on Windows) of directory roots permitted for local file reads. Empty denies all local reads. |
 | `PDF_FONT_DIRS` | empty | Path-list of directories scanned for `.ttf` / `.otf` fonts. |
-| `PDF_FONT_SUBSETTING` | `false` | Accepted for config parity; permitted TrueType fonts are embedded in full in v0.1. |
+| `PDF_FONT_SUBSETTING` | `false` | Accepted for config parity; permitted TrueType fonts are currently embedded in full. |
 | `PDF_ENABLE_REMOTE` | `false` | Opt in to remote HTTP(S) URL validation. Requires `PDF_ALLOWED_REMOTE_HOSTS`. |
 | `PDF_ALLOWED_REMOTE_HOSTS` | empty | Comma-separated exact hostnames permitted for remote URLs. |
 | `PDF_ENABLE_OUTLINE` | `false` | Emit a heading-based PDF bookmark tree from `h1`–`h6`. |
 
 ## Security defaults at a glance
 
-- **Local files:** Empty `chroot` denies every local read (`load_file`, `<link rel="stylesheet">`, `@import`, `<img src>`, and `@font-face`). Configure `PDF_CHROOT` or `PdfConfig::chroot` explicitly.
+- **Local files:** Empty `chroot` denies every local read (`load_file`, `<link rel="stylesheet">`, `@import`, `<img src>`, CSS background URLs, and `@font-face`). Configure `PDF_CHROOT` or `PdfConfig::chroot` explicitly.
 - **Remote HTTP(S):** The built-in `LocalResourceResolver` never opens network sockets. To fetch remote assets, implement `ResourceResolver` and validate every URL with `laravel_rust_pdf::core::validate_remote_url_with_addresses`.
 - **Quotas:** `ResourceLimits` caps source HTML (16 MiB), DOM nesting depth (128), pages (10,000), single assets (8 MiB), aggregate decoded image memory (64 MiB), asset requests (128), and PDF output (64 MiB), returning `PdfError::LimitExceeded` before runaway allocation.
 
 ## Next steps
 
-- Learn how paper sizes, `@page` margin boxes, fonts, inline SVG, and metadata work in [Layout and styling](layout-and-styling.md).
+- Learn how paper sizes, `@page` margin boxes, fonts, CSS background images, inline SVG, and metadata work in [Layout and styling](layout-and-styling.md).
 - Wire views, HTTP responses, storage disks, and async handlers in [Laravel integration](laravel.md).
 - Review confinement, SSRF validation, and every quota field in [Security and resource limits](security.md).
 - Copy complete, tested recipes from the [Cookbook](cookbook.md).

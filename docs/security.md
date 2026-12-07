@@ -22,7 +22,7 @@ Both `laravel-rust-pdf-core` and `laravel-rust-pdf` enforce `#![forbid(unsafe_co
 
 ## Local filesystem confinement (`chroot`)
 
-Local reads for `load_file`, `<link rel="stylesheet">`, `@import`, `<img src>`, and `@font-face` all share the same confined file reader:
+Local reads for `load_file`, `<link rel="stylesheet">`, `@import`, `<img src>`, CSS background URLs, and `@font-face` all share the same confined file reader:
 
 - **Default deny:** When `options.chroot` is empty (the default), every local filesystem read fails with `PdfError::ResourceDenied`.
 - **Handle-relative opens:** `read_confined_file` opens each configured root directory via `cap-std` directory handles and resolves relative paths under that handle, stopping `..` path traversal, symlink escapes pointing outside the root, sibling directory prefix collisions (`/srv/app-secret` vs `/srv/app`), and validate-then-open (TOCTOU) symlink races.
@@ -99,7 +99,7 @@ impl ResourceResolver for AllowlistedHttpResolver {
 | `max_css_bytes` | `16 MiB` | Combined CSS source bytes across inline and external sheets. |
 | `max_css_rules` | `10,000` | Combined CSS rules across all loaded sheets. |
 | `max_css_depth` | `32` | Nested CSS blocks including nested `@media` rules (hard ceiling `64`). |
-| `max_asset_requests` | `128` | External, local, `data:`, stylesheet `@import`, and `@font-face` loads per document. |
+| `max_asset_requests` | `128` | External, local, `data:`, stylesheet `@import`, CSS background URL, and `@font-face` loads per document. |
 | `max_asset_bytes` | `8 MiB` | Maximum raw bytes per compressed image, stylesheet, font, SVG, or `data:` URI. |
 | `max_decoded_image_bytes` | `64 MiB` | Aggregate decoded image and RGBA/16-bit conversion memory, checked from image headers before pixel decoding. |
 | `max_svg_nodes` | `50,000` | XML nodes in one SVG (`roxmltree` node cap). |
@@ -125,15 +125,11 @@ limits.max_asset_requests = 16;
 limits.max_output_bytes = 8 * 1024 * 1024;
 ```
 
-CSS `background-image` and `background: url(...)` use the same resource
-resolver, remote permissions, chroot, and image limits as `<img>`. A missing,
-blocked, or corrupt background leaves the background color and foreground
-content intact and records a resource diagnostic.
+### CSS background-image and tile limits
 
-A background image is skipped when either tile dimension is less than 0.01 pt
-or when the entire grid would exceed 4,096 tiles per box fragment or 16,384
-tiles across the document. Draw-operation limits still apply to tiles that
-are painted, including the path operations in every SVG tile.
+CSS `background-image` and `background: url(...)` share the `ResourceResolver`, `chroot`, `enable_remote`, `allowed_remote_hosts`, asset cache, and image/SVG budgets (`max_asset_requests`, `max_asset_bytes`, `max_decoded_image_bytes`, `max_svg_nodes`, `max_svg_dim`, `max_path_ops`, `max_draw_ops`) with `<img>`. Inline background URLs are cached by DOM node and declaration so repeated `<thead>` headers share URL allocations. A missing, blocked, or corrupt background leaves the fallback `background-color` and foreground content intact and records a `DiagnosticKind::Resource` diagnostic (which fails with `PdfError::Warnings` when `show_warnings = true`). Exceeding a `ResourceLimits` quota fails immediately with `PdfError::LimitExceeded`.
+
+To stop tile bombs, a background image is skipped before emitting paint operations (without recording a diagnostic, keeping `background-color` and foreground content intact) when either resolved tile dimension is below `0.01 pt` or when the full tile grid would exceed **4,096 tiles per box fragment** or **16,384 tiles across the document** (checked per grid before painting). Every painted tile still charges `max_draw_ops` (1 operation per raster tile; `2 + commands + path_ops` per SVG tile).
 
 ## Diagnostics and strict warning mode
 
@@ -147,7 +143,7 @@ Recoverable issues during rendering (missing or denied optional images/styleshee
 - **No embedded scripting:** `enable_php = true` returns `PdfError::Unsupported`. The PDF serializer never emits `/JavaScript` or `/Launch` actions, and external URI annotations permit only `http://`, `https://`, and email link schemes.
 - **No XXE or SVG scripts:** SVG parsing uses `roxmltree` (rejecting DTD entity expansion and external entities) and ignores `<script>` and `<foreignObject>`.
 - **Header-injection defense:** `download` and `stream` validate filenames via `validate_filename`, rejecting `\r`, `\n`, `\0`, `/`, `\`, empty names, `.`, and `..` with `PdfError::InvalidFilename`.
-- **No silent plaintext fallback:** `set_encryption` always returns `PdfError::Unsupported` in v0.1 rather than silently returning an unencrypted PDF.
+- **No silent plaintext fallback:** `set_encryption` returns `PdfError::Unsupported` rather than silently returning an unencrypted PDF.
 
 ## Reporting security issues
 

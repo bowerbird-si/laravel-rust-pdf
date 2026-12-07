@@ -22,6 +22,10 @@ title = "Fail-closed security and quotas"
 text = "Empty `chroot` denies local reads, handle-relative opens stop symlink escapes, the built-in resolver never fetches HTTP(S), and `ResourceLimits` bounds HTML, CSS, SVG, images, pages, and PDF size."
 
 [[feature]]
+title = "CSS background images"
+text = "Paint `background-image: url(...)` and `background` shorthand layers (PNG, JPEG, SVG, `data:` URIs) with repeat, position, and size controls sharing the `<img>` resolver, cache, and tile quotas."
+
+[[feature]]
 title = "Framework-free core crate"
 text = "Use `laravel-rust-pdf-core` directly for `Document`, `EngineOptions`, custom `ResourceResolver` implementations, and `validate_remote_url_with_addresses` without pulling in Laravel."
 
@@ -99,4 +103,27 @@ match pdf.output() {
     Err(PdfError::Warnings(list)) => eprintln!("{} warning(s)", list.len()),
     Err(err) => return Err(err),
 }
+"""
+
+[[example]]
+title = "CSS background image banner"
+text = "Paint a `background` shorthand banner from `MemoryResourceResolver` with fallback color, `no-repeat`, `center`, and `cover` clipping."
+lang = "rust"
+code = """
+use std::sync::Arc;
+use laravel_rust_pdf::{MemoryResourceResolver, Pdf};
+
+let mut assets = MemoryResourceResolver::new();
+assets.insert("banner.png", png_bytes);
+
+let html = r#"
+<div style="height: 80pt; background: #e8eff5 url(banner.png) no-repeat center / cover">
+  Header
+</div>
+"#;
+
+let mut pdf = Pdf::load_html(html);
+pdf.set_resolver(Arc::new(assets));
+let bytes = pdf.output()?;
+assert!(bytes.starts_with(b"%PDF-1.7"));
 """

@@ -1,6 +1,6 @@
 # Layout and styling
 
-Configure paper geometry, CSS `@page` rules and page counters, fonts, images, inline SVG, PDF metadata, and heading bookmarks in `laravel-rust-pdf`.
+Configure paper geometry, CSS `@page` rules, fonts, images, CSS background images, inline SVG, metadata, and bookmarks in `laravel-rust-pdf`.
 
 ## Paper sizes and orientation
 
@@ -121,7 +121,7 @@ Supply Unicode fonts in any of three ways:
 
 Eligible faces are embedded as PDF Type0 / CIDFontType2 fonts with `/ToUnicode` CMaps so Unicode text stays selectable and searchable. Font embedding fails closed on OS/2 permissions: faces with a missing, truncated, duplicate, or unsupported OS/2 table, or with restricted/bitmap-only `fsType` bits, are rejected with a `DiagnosticKind::Font` diagnostic rather than embedded.
 
-`enable_font_subsetting` (`PDF_FONT_SUBSETTING`) is accepted for configuration compatibility; in v0.1, permitted TrueType fonts are embedded in full.
+`enable_font_subsetting` (`PDF_FONT_SUBSETTING`) is accepted for configuration compatibility; permitted TrueType fonts are currently embedded in full.
 
 ## Images, inline SVG, and links
 
@@ -139,27 +139,23 @@ Use one `url(...)` layer on a box. A banner can combine a local PNG, a fallback 
 </div>
 ```
 
-Set `background-image`, `background-color`, `background-repeat`,
-`background-position`, and `background-size` separately when you want to override
-just one value. A valid shorthand resets omitted values to their defaults
-(`none`, transparent, `repeat`, `0% 0%`, and `auto auto`, respectively).
+Set individual longhand properties when you want to override just one value. A valid `background` shorthand resets every omitted property to its default.
 
-- Repeat modes are `repeat`, `repeat-x`, `repeat-y`, and `no-repeat`.
-- Use one or two position keywords, lengths, or percentages. Percentages apply
-  to the space left after sizing the image.
-- Use `cover`, `contain`, or one or two sizes in lengths, percentages, or `auto`.
-  When only one dimension is explicit, the other follows the intrinsic aspect ratio.
-- The image is painted over the fallback color and clipped to the box, with the
-  border and content on top. Paginated blocks position the image per fragment.
-  Inline backgrounds follow the renderer's text-run boxes.
-- Multiple layers, gradients, and other shorthand components such as
-  `background-attachment` aren't supported. Unsupported declarations don't
-  override earlier supported ones.
+| Property | Supported values | Default |
+| --- | --- | --- |
+| `background-image` | `url(...)` (quoted or unquoted PNG, JPEG, SVG, or `data:` URI) or `none` | `none` |
+| `background-color` | CSS color or `transparent` (painted behind the image as a fallback) | `transparent` |
+| `background-repeat` | `repeat`, `repeat-x`, `repeat-y`, `no-repeat` | `repeat` |
+| `background-position` | 1–2 keywords (`left`, `center`, `right`, `top`, `bottom`), lengths, or percentages (single value centers vertically; percentages apply to remaining space after sizing) | `0% 0%` |
+| `background-size` | `cover`, `contain`, or 1–2 non-negative lengths, percentages, or `auto` (one explicit dimension preserves intrinsic aspect ratio) | `auto auto` |
+| `background` | Shorthand combining color, image, repeat, position, and optional `/ size`; valid shorthand resets omitted properties to defaults | All defaults above |
 
-Relative references use the stylesheet's base for linked or imported CSS, and
-the document base for inline CSS. PNG, JPEG, SVG, and `data:` URIs use the same
-resolver and budgets as `<img>`. See [Security](security.md#resource-quotas-resourcelimits) for what
-happens when a resource is blocked or a tile grid is too large.
+- **Paint order and fragmentation:** Fallback `background-color` paints first, then the background image clipped to the box, then box borders, then foreground content on top (block borders paint before foreground content across both single-page and paginated blocks). Paginated blocks position backgrounds per fragment; inline backgrounds follow text-run boxes; sized empty blocks (including an empty sized `<body>`) still paint their background.
+- **Shared resources and SVG clipping:** Repeated tiles and matching `<img>` references against the same base share one resolver call and one embedded PDF XObject (or parsed SVG command tree). SVG background tiles clip to both the outer box and each tile viewport, ignoring external `<image>` links inside the SVG.
+- **Relative URLs:** Resolved against the winning stylesheet's base for linked or imported CSS, and against the document base for inline `<style>` or `style=""`.
+- **Unsupported CSS:** Multiple comma-separated layers, CSS gradients (`linear-gradient(...)`, `radial-gradient(...)`), `background-attachment`, `background-clip`, and `background-origin` are not supported. Unsupported declarations are ignored without overriding earlier supported declarations.
+
+PNG, JPEG, SVG, and `data:` URIs use the same resolver, cache, and resource budgets as `<img>`. See [CSS background-image and tile limits](security.md#css-background-image-and-tile-limits) for blocked assets, warning escalation, and tile-grid caps.
 
 ## PDF metadata and heading bookmarks
 

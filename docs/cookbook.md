@@ -1,8 +1,8 @@
 # Cookbook
 
-Complete, tested recipes for invoices, bookmarked reports, confined assets, SSRF-safe resolvers, Laravel views and disks, and the standalone core crate.
+Complete, tested recipes for invoices, bookmarked reports, CSS background banners, confined assets, SSRF-safe resolvers, views, and core usage.
 
-Every recipe on this page is compiled and asserted in [`crates/laravel-rust-pdf/tests/cookbook.rs`](../crates/laravel-rust-pdf/tests/cookbook.rs).
+Recipes 1–7 are compiled and asserted in [`cookbook.rs`](../crates/laravel-rust-pdf/tests/cookbook.rs); Recipe 8 mirrors the CSS background tests in [`background_images.rs`](../crates/laravel-rust-pdf/tests/background_images.rs) and [`security_and_extensions.rs`](../crates/laravel-rust-pdf/tests/security_and_extensions.rs).
 
 ## 1. Multi-page invoice with `@page` page numbers and metadata
 
@@ -366,3 +366,50 @@ fn render_legacy_menu() -> Result<Vec<u8>> {
 **How it works and pitfalls:**
 - Unknown encoding labels passed to `load_html_bytes` return `PdfError::UnsupportedEncoding`.
 - Remember that `Document::new()` defaults to US Letter (`612 × 792 pt`), whereas `Pdf::new()` defaults to A4 (`595.28 × 841.89 pt`). Call `doc.set_paper("a4", Orientation::Portrait)` if you want A4 in standalone core usage.
+
+## 8. CSS background-image banner with confined assets and fallback
+
+**Goal:** Paint a CSS `background` shorthand banner (`#e8eff5 url(banner.png) no-repeat center / cover`) from `MemoryResourceResolver`, and verify how blocked remote background URLs keep fallback color and foreground text while recording `DiagnosticKind::Resource`.
+
+**Setup:** Requires `laravel-rust-pdf = "0.2"` and a valid PNG, JPEG, or SVG byte slice (`banner_png: Vec<u8>`).
+
+```rust
+use std::sync::Arc;
+use laravel_rust_pdf::{DiagnosticKind, MemoryResourceResolver, Pdf, PdfError, Result};
+
+fn render_banner(banner_png: Vec<u8>) -> Result<Vec<u8>> {
+    // 1. Serve a bundled banner image from memory with no filesystem access.
+    let mut assets = MemoryResourceResolver::new();
+    assets.insert("banner.png", banner_png);
+
+    let html = r#"
+        <div style="height: 80pt; background: #e8eff5 url(banner.png) no-repeat center / cover">
+          <h1>Quarterly Report</h1>
+        </div>
+    "#;
+
+    let mut pdf = Pdf::load_html(html);
+    pdf.set_resolver(Arc::new(assets));
+    let bytes = pdf.output()?;
+    assert!(bytes.starts_with(b"%PDF-1.7"));
+    assert!(pdf.diagnostics().is_empty());
+
+    // 2. A blocked remote background keeps its fallback color and text, and records a diagnostic.
+    let mut blocked = Pdf::load_html(
+        r#"<div style="height: 60pt; background: #e8eff5 url(https://example.invalid/banner.png) no-repeat">Fallback</div>"#,
+    );
+    let soft = blocked.output()?;
+    assert!(soft.starts_with(b"%PDF-1.7"));
+    assert!(blocked.diagnostics().iter().any(|d| d.kind == DiagnosticKind::Resource));
+
+    blocked.set_warnings(true);
+    assert!(matches!(blocked.output(), Err(PdfError::Warnings(_))));
+
+    Ok(bytes)
+}
+```
+
+**How it works and pitfalls:**
+- `background: ...` resets any omitted longhand property to its default (`none`, transparent, `repeat`, `0% 0%`, `auto auto`). Put longhand overrides *after* a shorthand, or use `background-color` if you only want to change the fallback color.
+- When both `<img src="banner.png">` and `background-image: url(banner.png)` share the same resolved URL and base context, the resolver runs once and one PDF XObject is shared between them.
+- Repeating a tiny tile across a large box is skipped silently (without a diagnostic) if a tile dimension is `< 0.01 pt` or if the grid exceeds `4,096` tiles per box fragment or `16,384` tiles across the document. Use a larger `background-size` or `no-repeat`.
