@@ -23,7 +23,7 @@ Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-pdf = "0.1"
+laravel-rust-pdf = "0.2"
 ```
 
 To use the framework-free engine alone:

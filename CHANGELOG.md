@@ -6,9 +6,16 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
-- Paint CSS background images in PDF output with repeat, position, and size controls. Background URLs share the image resolver and resource limits with `<img>`.
+- Paint CSS `background-image: url(...)` and `background` shorthand URLs in PDF output with `background-repeat`, `background-position`, and `background-size` controls. Background URLs share the `<img>` `ResourceResolver`, allowlist, and resource budgets.
+
+### Fixed
+
+- Validate composed SVG transform matrices and `f32`-converted path operands before PDF emission so overflowing coordinates cannot emit non-finite PDF numbers.
+- Paint block borders before foreground content across single-page and paginated blocks, and handle CSS escapes and bad-string newlines consistently across stylesheet and inline parsers.
 
 ## [0.1.0] - 2026-12-06
 

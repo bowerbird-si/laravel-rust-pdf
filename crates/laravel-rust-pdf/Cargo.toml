@@ -16,7 +16,7 @@ authors.workspace = true
 
 [dependencies]
 laravel-rust = { workspace = true }
-laravel-rust-pdf-core = { path = "../core", version = "0.1.0" }
+laravel-rust-pdf-core = { path = "../core", version = "0.2.0" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
