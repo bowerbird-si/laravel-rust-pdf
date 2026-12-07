@@ -99,7 +99,9 @@ mitigations for `laravel-rust-pdf-core` and `laravel-rust-pdf`.
       finite positive intrinsic/viewBox dimensions capped at `max_svg_dim`
       (default 100,000), `max_path_ops` (default 100,000) total path operations
       across all shapes, and close-path (`Z`/`z`) progress guarantees so
-      malformed repeated path tokens cannot spin. Repeated placements of an
+      malformed repeated path tokens cannot spin. Composed transforms, stroke
+      widths, and path coordinates must remain finite at PDF operand precision.
+      Repeated placements of an
       external SVG share one `Arc<ParsedSvg>` command tree instead of cloning
       vector paths per use.
     - **Tables:** Individual `colspan`, `rowspan`, and `<col span>` attributes
@@ -118,6 +120,7 @@ mitigations for `laravel-rust-pdf-core` and `laravel-rust-pdf`.
       the grid would exceed 4,096 tiles per box fragment or 16,384 document-wide.
       Each accepted tile shares its raster XObject or SVG command tree, counts
       toward the drawing limit, and is clipped to the box in the PDF stream.
+      SVG artwork is also clipped to its own tile viewport.
     - **Pagination, drawing operations, and PDF output:** Documents are capped
       at 10,000 pages (`max_pages`), 500,000 drawing operations including each
       placed SVG's path operations (`max_draw_ops`), and 64 MiB

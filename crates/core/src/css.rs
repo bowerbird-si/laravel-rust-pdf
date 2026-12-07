@@ -747,7 +747,7 @@ impl Stylesheet {
 
         let inline_decls = dom
             .attr(node_id, "style")
-            .map(parse_declarations)
+            .map(|style| parse_declarations(&strip_css_comments(style)))
             .unwrap_or_default();
         for (idx, decl) in inline_decls.iter().enumerate() {
             matched.push((decl.important, 1, (u16::MAX, 0, 0), idx, decl, None));
@@ -1881,6 +1881,7 @@ fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut chars = css.chars().peekable();
     let mut quote = None;
+    let mut unquoted_url = false;
     while let Some(c) = chars.next() {
         if c == '\\' {
             out.push(c);
@@ -1892,7 +1893,14 @@ fn strip_css_comments(css: &str) -> String {
                 quote = None;
             }
             out.push(c);
+        } else if unquoted_url {
+            if c == ')' {
+                unquoted_url = false;
+            }
+            out.push(c);
         } else if c == '/' && chars.next_if_eq(&'*').is_some() {
+            // Do not join the tokens on either side of a removed comment.
+            out.push(' ');
             while let Some(inner) = chars.next() {
                 if inner == '*' && chars.next_if_eq(&'/').is_some() {
                     break;
@@ -1901,6 +1909,19 @@ fn strip_css_comments(css: &str) -> String {
         } else {
             if matches!(c, '\'' | '"') {
                 quote = Some(c);
+            }
+            if c == '('
+                && let Some(prefix) = out.len().checked_sub(3).and_then(|i| out.get(..i))
+                && out[prefix.len()..].eq_ignore_ascii_case("url")
+                && !prefix.ends_with(|ch: char| {
+                    ch.is_alphanumeric() || matches!(ch, '-' | '_' | '\\') || !ch.is_ascii()
+                })
+                && !matches!(
+                    chars.clone().find(|ch| !ch.is_ascii_whitespace()),
+                    Some('\'' | '"')
+                )
+            {
+                unquoted_url = true;
             }
             out.push(c);
         }

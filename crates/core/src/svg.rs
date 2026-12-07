@@ -44,6 +44,15 @@ impl Transform2D {
     }
 }
 
+/// PDF operands are serialized as f32 even though SVG geometry uses f64.
+pub(crate) fn pdf_operands<const N: usize>(values: [f64; N]) -> bool {
+    values.into_iter().all(|value| (value as f32).is_finite())
+}
+
+fn invalid_operands() -> PdfError {
+    PdfError::Render("SVG drawing operands exceed PDF numeric range".to_owned())
+}
+
 /// Single vector path operation.
 #[derive(Debug, Clone)]
 pub(crate) enum PathOp {
@@ -256,6 +265,9 @@ fn walk_svg_node(
     }
 
     let state = apply_paint_attrs(node, inherited);
+    if !pdf_operands(state.transform.0) || !pdf_operands([state.stroke_width]) {
+        return Err(invalid_operands());
+    }
 
     match tag.as_str() {
         "svg" | "g" | "a" => {
@@ -354,6 +366,13 @@ fn push_shape(
     remaining: &mut usize,
 ) -> Result<()> {
     *remaining = remaining.checked_sub(ops.len()).ok_or_else(path_limit)?;
+    if !ops.iter().all(|op| match *op {
+        PathOp::MoveTo(x, y) | PathOp::LineTo(x, y) => pdf_operands([x, y]),
+        PathOp::CubicTo(x1, y1, x2, y2, x, y) => pdf_operands([x1, y1, x2, y2, x, y]),
+        PathOp::Close => true,
+    }) {
+        return Err(invalid_operands());
+    }
     if state.fill.is_some() || (state.stroke.is_some() && state.stroke_width > 0.0) {
         commands.push(SvgDrawCmd {
             transform: state.transform,

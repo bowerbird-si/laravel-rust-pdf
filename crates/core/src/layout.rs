@@ -65,6 +65,7 @@ pub(crate) struct ImageOp {
 /// A placed inline or external SVG graphic.
 #[derive(Debug, Clone)]
 pub(crate) struct SvgOp {
+    pub(crate) clip_to_tile: bool,
     pub(crate) svg: Arc<ParsedSvg>,
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -80,7 +81,7 @@ pub(crate) enum PaintOp {
     Image(ImageOp),
     Svg(SvgOp),
     Text(TextOp),
-    Background(Vec<PaintOp>),
+    Group(Vec<PaintOp>),
     Clip([f64; 4]),
     EndClip,
 }
@@ -164,7 +165,7 @@ pub(crate) fn layout_document(
         pages: Vec::new(),
         images: Vec::new(),
         image_cache: BTreeMap::new(),
-        stylesheet_images: BTreeMap::new(),
+        background_images: BTreeMap::new(),
         background_tiles: 0,
         anchors: BTreeMap::new(),
         outlines: Vec::new(),
@@ -207,6 +208,11 @@ pub(crate) fn layout_document(
         engine.cur_y += body_style.padding.top;
         engine.layout_children(body_id, &body_style, content_x, content_w, None)?;
         if let Some(idx) = layer {
+            if engine.cur_page == 0
+                && let Length::Pt(height) = body_style.height
+            {
+                engine.cur_y = engine.cur_y.max(y + body_style.padding.top + height);
+            }
             engine.finish_background(
                 (0, idx),
                 [
@@ -300,7 +306,7 @@ struct LayoutEngine<'a> {
     pages: Vec<LaidOutPage>,
     images: Vec<DecodedImage>,
     image_cache: BTreeMap<String, Vec<CachedImage>>,
-    stylesheet_images: BTreeMap<usize, (Arc<str>, Option<LoadedImage>)>,
+    background_images: BTreeMap<BackgroundIdentity, (BackgroundImage, Option<LoadedImage>)>,
     background_tiles: usize,
     anchors: BTreeMap<String, (usize, f64)>,
     outlines: Vec<OutlineEntry>,
@@ -319,6 +325,8 @@ enum LoadedImage {
     Raster(usize),
     Svg(Arc<ParsedSvg>),
 }
+
+type BackgroundIdentity = (usize, usize);
 
 struct CachedImage {
     base: Arc<BaseContext>,
@@ -654,6 +662,22 @@ impl LayoutEngine<'_> {
         };
 
         let image_op_idx = self.reserve_background(&style.background);
+        let border_op_idx = if [
+            &style.border_top,
+            &style.border_right,
+            &style.border_bottom,
+            &style.border_left,
+        ]
+        .into_iter()
+        .any(visible_border)
+        {
+            let ops = &mut self.pages[start_page].ops;
+            let index = ops.len();
+            ops.push(PaintOp::Group(Vec::new()));
+            Some(index)
+        } else {
+            None
+        };
 
         let inner_x = block_x + style.border_left.width + style.padding.left;
         let inner_w = (box_w
@@ -729,7 +753,12 @@ impl LayoutEngine<'_> {
             {
                 r.h = total_h;
             }
-            self.draw_box_borders(block_x, start_y, box_w, total_h, style)?;
+            if let Some(idx) = border_op_idx {
+                let borders: Vec<_> = box_borders(block_x, start_y, box_w, total_h, style).collect();
+                self.charge_draw_ops(borders.len())?;
+                self.pages[start_page].ops[idx] = PaintOp::Group(borders);
+                self.page_has_content = true;
+            }
         }
 
         if let Some(idx) = image_op_idx {
@@ -962,19 +991,21 @@ impl LayoutEngine<'_> {
     }
 
     fn load_background_image(&mut self, source: &BackgroundImage) -> Result<Option<LoadedImage>> {
-        let Some(base) = &source.base else {
-            return self.load_image(&source.src, &Arc::clone(&self.base));
-        };
-        // A winning stylesheet declaration can match many nodes. Avoid
-        // comparing a potentially large data URL on every match. Keep the Arc
-        // in the entry so its address cannot be recycled during layout.
-        let key = Arc::as_ptr(&source.src).cast::<u8>() as usize;
-        if let Some((_, image)) = self.stylesheet_images.get(&key) {
+        // A declaration shares its source across wrapped runs and page
+        // fragments. Retain the source and its base so neither address can
+        // be recycled during layout.
+        let base = source.base.as_ref().unwrap_or(&self.base);
+        let key = (
+            Arc::as_ptr(&source.src).cast::<u8>() as usize,
+            Arc::as_ptr(base) as usize,
+        );
+        if let Some((_, image)) = self.background_images.get(&key) {
             return Ok(image.clone());
         }
-        let image = self.load_image(&source.src, base)?;
-        self.stylesheet_images
-            .insert(key, (Arc::clone(&source.src), image.clone()));
+        let base = Arc::clone(base);
+        let image = self.load_image(&source.src, &base)?;
+        self.background_images
+            .insert(key, (source.clone(), image.clone()));
         Ok(image)
     }
 
@@ -1001,7 +1032,7 @@ impl LayoutEngine<'_> {
         background.image.as_ref()?;
         let ops = &mut self.pages[self.cur_page].ops;
         let index = ops.len();
-        ops.push(PaintOp::Background(Vec::new()));
+        ops.push(PaintOp::Group(Vec::new()));
         Some(index)
     }
 
@@ -1047,10 +1078,13 @@ impl LayoutEngine<'_> {
                     }),
                 );
             }
+            if page == self.cur_page && !ops.is_empty() {
+                self.page_has_content = true;
+            }
             if page == first {
-                self.pages[page].ops[index] = PaintOp::Background(ops);
+                self.pages[page].ops[index] = PaintOp::Group(ops);
             } else if !ops.is_empty() {
-                self.pages[page].ops.insert(0, PaintOp::Background(ops));
+                self.pages[page].ops.insert(0, PaintOp::Group(ops));
             }
         }
         Ok(())
@@ -1078,6 +1112,9 @@ impl LayoutEngine<'_> {
         let Some(image) = self.load_background_image(image)? else {
             return Ok(Vec::new());
         };
+        if matches!(&image, LoadedImage::Svg(svg) if svg.commands.is_empty()) {
+            return Ok(Vec::new());
+        }
         let [iw, ih] = self.image_dimensions(&image);
         let [tw, th] = background_tile_size(background.size, [iw, ih], [origin_w, origin_h]);
         if ![tw, th]
@@ -1105,7 +1142,7 @@ impl LayoutEngine<'_> {
 
         let tile_cost = match &image {
             LoadedImage::Raster(_) => 1,
-            LoadedImage::Svg(svg) => 1usize
+            LoadedImage::Svg(svg) => 2usize // placement and tile viewport clip
                 .saturating_add(svg.commands.len())
                 .saturating_add(svg.path_ops),
         };
@@ -1126,6 +1163,7 @@ impl LayoutEngine<'_> {
                         h: th,
                     }),
                     LoadedImage::Svg(svg) => PaintOp::Svg(SvgOp {
+                        clip_to_tile: true,
                         svg: Arc::clone(svg),
                         x,
                         y,
@@ -1322,7 +1360,7 @@ impl LayoutEngine<'_> {
                         let ops =
                             self.background_ops(&background, [pen_x, line_top, width, line_h], [0.0; 4])?;
                         if !ops.is_empty() {
-                            self.push_op(PaintOp::Background(ops))?;
+                            self.push_op(PaintOp::Group(ops))?;
                         }
                     }
                     self.push_op(PaintOp::Text(TextOp {
@@ -1363,6 +1401,7 @@ impl LayoutEngine<'_> {
                 PlacedInline::Svg { svg, w, h, link } => {
                     let svg_y = line_top + (line_h - h).max(0.0);
                     self.push_op(PaintOp::Svg(SvgOp {
+                        clip_to_tile: false,
                         svg,
                         x: pen_x,
                         y: svg_y,
@@ -1911,7 +1950,7 @@ impl LayoutEngine<'_> {
                 [0.0; 4],
             )?;
             if !ops.is_empty() {
-                self.push_op(PaintOp::Background(ops))?;
+                self.push_op(PaintOp::Group(ops))?;
             }
         }
         let mut cell_x = table_x;
@@ -1961,7 +2000,7 @@ impl LayoutEngine<'_> {
                 background_border(&cstyle),
             )?;
             if !ops.is_empty() {
-                self.push_op(PaintOp::Background(ops))?;
+                self.push_op(PaintOp::Group(ops))?;
             }
             self.draw_box_borders(cell_x, row_y, cell_w, row_h, &cstyle)?;
 
@@ -1986,22 +2025,8 @@ impl LayoutEngine<'_> {
     }
 
     fn draw_box_borders(&mut self, x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) -> Result<()> {
-        for (edge, x1, y1, x2, y2) in [
-            (&style.border_top, x, y, x + w, y),
-            (&style.border_right, x + w, y, x + w, y + h),
-            (&style.border_bottom, x, y + h, x + w, y + h),
-            (&style.border_left, x, y, x, y + h),
-        ] {
-            if edge.visible && edge.width > 0.0 && edge.color.is_visible() {
-                self.push_op(PaintOp::Line(LineOp {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    width: edge.width,
-                    color: edge.color,
-                }))?;
-            }
+        for op in box_borders(x, y, w, h, style) {
+            self.push_op(op)?;
         }
         Ok(())
     }
@@ -2150,6 +2175,30 @@ fn same_background(a: Option<&Arc<Background>>, b: Option<&Arc<Background>>) -> 
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         _ => false,
     }
+}
+
+fn visible_border(edge: &crate::css::BorderEdge) -> bool {
+    edge.visible && edge.width > 0.0 && edge.color.is_visible()
+}
+
+fn box_borders(x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) -> impl Iterator<Item = PaintOp> {
+    [
+        (&style.border_top, x, y, x + w, y),
+        (&style.border_right, x + w, y, x + w, y + h),
+        (&style.border_bottom, x, y + h, x + w, y + h),
+        (&style.border_left, x, y, x, y + h),
+    ]
+    .into_iter()
+    .filter_map(|(edge, x1, y1, x2, y2)| {
+        visible_border(edge).then_some(PaintOp::Line(LineOp {
+            x1,
+            y1,
+            x2,
+            y2,
+            width: edge.width,
+            color: edge.color,
+        }))
+    })
 }
 
 fn valid_background_box(rect: [f64; 4]) -> bool {

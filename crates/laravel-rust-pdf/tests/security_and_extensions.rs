@@ -1162,3 +1162,100 @@ fn css_background_tile_bombs_and_degenerate_sizes_are_bounded() {
     assert_eq!(draws, 16_200); // Four complete 4,050-tile grids, then later grids are skipped.
     assert!(pdf.len() < 1_000_000);
 }
+
+#[derive(Default)]
+struct BackgroundCountingResolver(std::sync::atomic::AtomicUsize);
+
+impl laravel_rust_pdf::ResourceResolver for BackgroundCountingResolver {
+    fn resolve(
+        &self,
+        reference: &str,
+        base: &laravel_rust_pdf::BaseContext,
+        options: &EngineOptions,
+    ) -> laravel_rust_pdf::Result<laravel_rust_pdf::ResolvedResource> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        laravel_rust_pdf::LocalResourceResolver.resolve(reference, base, options)
+    }
+}
+
+#[test]
+fn commented_inline_background_declarations_never_reach_the_resolver() {
+    let mut doc = Document::new();
+    // Any resolver call would fail before the call site because the budget is zero.
+    doc.options_mut().limits.max_asset_requests = 0;
+    doc.load_html(
+        r#"<div style="color: red; /* ; background-image: url(safe.png); */ back/**/ground-image: url(safe.png); color: blue">Header</div>"#,
+    );
+    let pdf = doc.output().expect("comment must not consume any request budget");
+    assert!(doc.diagnostics().is_empty());
+    assert_eq!(PdfFacts::parse(&pdf).text_pages("Header"), vec![1]);
+}
+
+#[test]
+fn wrapped_inline_backgrounds_reuse_large_urls_and_cached_failures() {
+    for valid in [true, false] {
+        let start = if valid {
+            "%3Csvg%20width=%228%22%20height=%228%22%3E%3Crect%20width=%228%22%20height=%228%22%20fill=%22navy%22/%3E"
+        } else {
+            "%3Cinvalid%3E"
+        };
+        let end = if valid { "%3C/svg%3E" } else { "%3C/invalid%3E" };
+        let large_url = format!(
+            "data:image/svg+xml,{start}%3C!--{}--%3E{end}",
+            "a".repeat(128 * 1024)
+        );
+        let resolver = Arc::new(BackgroundCountingResolver::default());
+        let mut doc = Document::new().with_resolver(resolver.clone());
+        doc.options_mut().limits.max_asset_requests = 1;
+        doc.load_html(format!(r#"<div style="width: 60pt"><span style="background: url('{large_url}') no-repeat center / contain">{}</span></div>"#, "wrapped ".repeat(120)));
+        let pdf = doc
+            .output_with_options(OutputOptions::with_compression(false))
+            .expect("wrapped backgrounds");
+        let raw = String::from_utf8_lossy(&pdf);
+        assert_eq!(resolver.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(doc.diagnostics().len(), usize::from(!valid));
+        let clips = raw.matches(" re\nW\nn").count();
+        if valid {
+            assert!(clips > 2, "must have painted more than one fragment");
+        } else {
+            assert_eq!(clips, 0);
+        }
+    }
+}
+
+#[test]
+fn svg_images_and_backgrounds_reject_nonrepresentable_pdf_operands() {
+    for markup in [
+        r#"<path d="M1e40 1 L2 2Z"/>"#,
+        r#"<g transform="scale(1e30)"><g transform="scale(1e30)"><rect width="5" height="5"/></g></g>"#,
+        r#"<g transform="scale(1e200) scale(1e200)"><rect width="5" height="5"/></g>"#,
+    ] {
+        for html in [
+            "<img src=huge.svg><p>Header</p>",
+            "<div style='background: url(huge.svg) no-repeat'>Header</div>",
+        ] {
+            let mut resolver = MemoryResourceResolver::new();
+            resolver.insert(
+                "huge.svg",
+                format!(r#"<svg width="8" height="8">{markup}</svg>"#).into_bytes(),
+            );
+            let mut doc = Document::new().with_resolver(Arc::new(resolver));
+            doc.load_html(html);
+            let pdf = doc
+                .output_with_options(OutputOptions::with_compression(false))
+                .expect("ignore invalid SVG");
+            assert!(
+                matches!(doc.diagnostics(), [diagnostic] if diagnostic.message.contains("PDF numeric range"))
+            );
+            let raw = String::from_utf8_lossy(&pdf);
+            assert!(
+                !raw.split_ascii_whitespace()
+                    .any(|token| matches!(token, "inf" | "-inf" | "NaN"))
+            );
+            assert!(!raw.lines().any(|line| line.ends_with(" cm")));
+            assert_eq!(PdfFacts::parse(&pdf).text_pages("Header"), vec![1]);
+            doc.set_warnings(true);
+            assert!(matches!(doc.output(), Err(PdfError::Warnings(_))));
+        }
+    }
+}

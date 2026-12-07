@@ -83,7 +83,7 @@ fn background_size_position_and_clip_use_the_box_geometry() {
     let tile = raw.find("/Im1 Do").expect("background placement");
     let text = raw.find("(Header) Tj").expect("header text");
     let border = raw.find("0 0 0 RG").expect("border");
-    assert!(color < clip && clip < tile && tile < text && tile < border);
+    assert!(color < clip && clip < tile && tile < border && border < text);
     assert_eq!(raw.matches("1 0 0 rg").count(), 1);
     assert!(
         raw.contains("/Im1 Do\nQ\nQ\n"),
@@ -159,4 +159,55 @@ fn background_layers_follow_block_fragments_and_existing_inline_and_cell_boxes()
     assert_eq!(raw.matches("/Subtype /Image").count(), 1);
     assert_eq!(raw.matches("/Im1 Do").count(), 4);
     assert_eq!(raw.matches(" re\nW\nn").count(), 4);
+}
+
+#[test]
+fn image_only_block_counts_as_content_for_forced_page_break() {
+    let pdf = render(&format!(
+        r#"<div style="width: 80pt; height: 40pt; background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / cover"></div>
+        <div style="page-break-before: always">Next page</div>"#
+    ));
+    let facts = PdfFacts::parse(&pdf);
+    assert_eq!(facts.image_count, 1);
+    assert_eq!(facts.page_count, 2);
+    assert_eq!(facts.text_pages("Next page"), vec![2]);
+}
+
+#[test]
+fn sized_empty_body_paints_its_background() {
+    let pdf = render(&format!(
+        r#"<style>@page {{ size: letter; margin: 0 }}
+        body {{ margin: 0; height: 200px; background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / cover }}
+        </style><body></body>"#
+    ));
+    let raw = String::from_utf8_lossy(&pdf);
+    assert_eq!(PdfFacts::parse(&pdf).image_count, 1);
+    assert!(raw.contains("0 642 612 150 re\nW\nn"), "{raw}");
+}
+
+#[test]
+fn svg_background_clips_both_the_box_and_the_tile_viewport() {
+    use laravel_rust_pdf::MemoryResourceResolver;
+    use std::sync::Arc;
+
+    let mut resolver = MemoryResourceResolver::new();
+    resolver.insert(
+        "large-art.svg",
+        br#"<svg viewBox="0 0 10 10"><rect x="-20" width="50" height="50" fill="navy"/></svg>"#.to_vec(),
+    );
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    doc.load_html(r#"<style>@page {size:letter;margin:0} body {margin:0}</style>
+        <div style="width:50pt;height:40pt;background:url(large-art.svg) no-repeat center / 20pt 10pt">Header</div>"#);
+    let pdf = doc
+        .output_with_options(OutputOptions::with_compression(false))
+        .expect("SVG tile");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert!(
+        raw.contains("0 752 50 40 re\nW\nn\nq\n15 767 20 10 re\nW\nn\n2 0 0 -1 15 777 cm"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("-20 0 m"),
+        "test artwork must extend outside the tile"
+    );
 }

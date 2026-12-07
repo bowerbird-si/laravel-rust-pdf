@@ -9,12 +9,12 @@ use flate2::write::ZlibEncoder;
 use pdf_writer::types::{ActionType, AnnotationType, CidFontType, FontFlags, SystemInfo};
 use pdf_writer::{Buf, Content, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
 
-use crate::error::{PdfError, Result};
+use crate::error::{Diagnostic, DiagnosticKind, PdfError, Result};
 use crate::fonts::{Base14Font, EmbeddedFont, FontId};
 use crate::images::{DecodedImage, ImagePixelData};
 use crate::layout::{LaidOutDocument, LinkTarget, OutlineEntry, PaintOp};
 use crate::options::{DocumentInfo, OutputOptions};
-use crate::svg::PathOp;
+use crate::svg::{PathOp, pdf_operands};
 
 const DEFAULT_PRODUCER: &str = "laravel-rust-pdf";
 
@@ -54,11 +54,11 @@ pub(crate) fn write_pdf(
         let mut content = Content::new();
         let mb = page.style.media_box;
         for op in page.ops.iter().flat_map(|op| match op {
-            PaintOp::Background(ops) => ops.as_slice(),
+            PaintOp::Group(ops) => ops.as_slice(),
             _ => std::slice::from_ref(op),
         }) {
             match op {
-                PaintOp::Background(_) => {}
+                PaintOp::Group(_) => {}
                 PaintOp::Clip([x, y, w, h]) => {
                     content
                         .save_state()
@@ -113,8 +113,26 @@ pub(crate) fn write_pdf(
                     // Map SVG (vx, vy) to PDF (mb.x1 + svg_op.x + (vx - vb[0]) * sx, mb.y2 - (svg_op.y + (vy - vb[1]) * sy))
                     let tx = mb.x1 + svg_op.x - vb[0] * sx;
                     let ty = mb.y2 - svg_op.y + vb[1] * sy;
+                    let matrix = [sx, 0.0, 0.0, -sy, tx, ty];
+                    let tile = [
+                        mb.x1 + svg_op.x,
+                        mb.y2 - (svg_op.y + svg_op.h),
+                        svg_op.w,
+                        svg_op.h,
+                    ];
+                    if !pdf_operands(matrix) || (svg_op.clip_to_tile && !pdf_operands(tile)) {
+                        doc.diagnostics.push(Diagnostic::new(
+                            DiagnosticKind::Resource,
+                            "SVG placement exceeds PDF numeric range".to_owned(),
+                        ));
+                        continue;
+                    }
                     content.save_state();
-                    content.transform([sx as f32, 0.0, 0.0, -sy as f32, tx as f32, ty as f32]);
+                    if svg_op.clip_to_tile {
+                        let [x, y, w, h] = tile.map(|v| v as f32);
+                        content.rect(x, y, w, h).clip_nonzero().end_path();
+                    }
+                    content.transform(matrix.map(|v| v as f32));
                     for cmd in &svg_op.svg.commands {
                         content.save_state();
                         let t = cmd.transform.0;
