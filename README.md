@@ -68,10 +68,10 @@ See the [guide](docs/index.md).
 ## Compatibility
 
 <!-- kit:compatibility -->
-| Crate | Framework | MSRV |
-| --- | --- | --- |
-| `laravel-rust-pdf-core` | none | 1.99 |
-| `laravel-rust-pdf` | `laravel-rust` 0.2 | 1.99 |
+| Crate | Framework | Lowest supported | Latest tested | MSRV |
+| --- | --- | --- | --- | --- |
+| `laravel-rust-pdf-core` | none | — | — | 1.99 |
+| `laravel-rust-pdf` | `laravel-rust` 0.2 | 0.2.0 | 0.2.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
