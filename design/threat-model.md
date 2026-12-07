@@ -115,7 +115,9 @@ mitigations for `laravel-rust-pdf-core` and `laravel-rust-pdf`.
       for both native 16-bit buffers (such as `Rgba16` at 8 Bpp) and RGBA8 /
       split RGB+alpha conversion buffers.
     - **CSS background images:** The same cache and asset/decoded-image
-      budgets handle `<img>` and backgrounds. A background grid is skipped
+      budgets handle `<img>` and backgrounds. Inline declarations are parsed
+      once per DOM node, so repeated table headers share their URL allocations.
+      A background grid is skipped
       before emitting paint operations if a tile dimension is below 0.01 pt or
       the grid would exceed 4,096 tiles per box fragment or 16,384 document-wide.
       Each accepted tile shares its raster XObject or SVG command tree, counts

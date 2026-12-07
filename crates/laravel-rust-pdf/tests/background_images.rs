@@ -211,3 +211,56 @@ fn svg_background_clips_both_the_box_and_the_tile_viewport() {
         "test artwork must extend outside the tile"
     );
 }
+
+#[test]
+fn paginated_block_borders_stay_between_background_and_foreground() {
+    let pdf = render(&format!(
+        r#"<style>@page {{ size: letter; margin: 20pt }} body {{ margin: 0 }}</style>
+        <div style="width: 100pt; border: 2pt solid black; background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / cover">
+            <div>First</div><div style="page-break-before: always">Second</div>
+        </div>"#
+    ));
+    let facts = PdfFacts::parse(&pdf);
+    assert_eq!(facts.page_count, 2);
+    assert_eq!(facts.text_pages("First"), vec![1]);
+    assert_eq!(facts.text_pages("Second"), vec![2]);
+    for graphics in &facts.page_graphics {
+        assert_eq!(graphics.iter().filter(|line| line.ends_with(" RG")).count(), 3);
+    }
+    let raw = String::from_utf8_lossy(&pdf);
+    let mut fragments = raw.split("/Im1 Do");
+    assert!(fragments.next().is_some());
+    for text in ["(First) Tj", "(Second) Tj"] {
+        let fragment = fragments.next().expect("fragment following image");
+        let text_at = fragment.find(text).expect("foreground text");
+        assert_eq!(fragment[..text_at].matches("0 0 0 RG").count(), 3);
+        assert!(!fragment[text_at..].contains("0 0 0 RG"));
+    }
+    assert!(fragments.next().is_none());
+}
+
+#[test]
+fn nested_inline_text_paints_ancestor_and_inner_backgrounds_in_order() {
+    for nested in [false, true] {
+        let style = if nested {
+            format!(
+                r#"style="background: url(data:image/png;base64,{REPAIRED_PNG}) no-repeat center / contain""#
+            )
+        } else {
+            String::new()
+        };
+        let pdf = render(&format!(
+            r#"<p><span style="background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / contain"><strong {style}>Nested</strong></span></p>"#
+        ));
+        let facts = PdfFacts::parse(&pdf);
+        assert_eq!(facts.image_count, if nested { 2 } else { 1 });
+        let raw = String::from_utf8_lossy(&pdf);
+        let outer = raw.find("/Im1 Do").expect("outer background");
+        let text = raw.find("(Nested) Tj").expect("foreground text");
+        assert!(outer < text);
+        if nested {
+            let inner = raw.find("/Im2 Do").expect("inner background");
+            assert!(outer < inner && inner < text);
+        }
+    }
+}

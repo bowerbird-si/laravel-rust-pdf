@@ -1259,3 +1259,27 @@ fn svg_images_and_backgrounds_reject_nonrepresentable_pdf_operands() {
         }
     }
 }
+
+#[test]
+fn css_bad_strings_cannot_expose_commented_background_urls() {
+    for newline in ["\n", "\r", "\x0c"] {
+        let css =
+            format!("font-family: 'broken{newline}/* ' ; background-image: url(safe.png); */; color: blue");
+        for html in [
+            format!("<style>div {{{css}}}</style><div>Header</div>"),
+            format!(r#"<div style="{css}">Header</div>"#),
+        ] {
+            let resolver = Arc::new(BackgroundCountingResolver::default());
+            let mut doc = Document::new().with_resolver(resolver.clone());
+            doc.load_html(html);
+            let pdf = doc.output().expect("bad string recovery");
+            let facts = PdfFacts::parse(&pdf);
+            assert_eq!(resolver.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert_eq!(facts.image_count, 0);
+            assert!(
+                facts.rgb_present([0, 0, 255]),
+                "following color declaration must survive"
+            );
+        }
+    }
+}

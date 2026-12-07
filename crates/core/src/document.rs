@@ -513,6 +513,38 @@ mod tests {
     use crate::resource::MemoryResourceResolver;
 
     #[test]
+    fn repeated_table_headers_share_inline_background_identity() -> Result<()> {
+        for valid in [true, false] {
+            let svgtag = if valid { "svg" } else { "invalid" };
+            let url = format!(
+                "data:image/svg+xml,%3C{svgtag}%3E%3C!--{}--%3E%3Crect%20width=%228%22%20height=%228%22/%3E%3C/{svgtag}%3E",
+                "a".repeat(128 * 1024),
+            );
+            let mut doc = Document::new();
+            doc.options_mut().limits.max_asset_requests = 1;
+            doc.load_html(format!(r#"
+                <style>@page {{ size: 200pt 140pt; margin: 15pt }} body {{ margin: 0 }}</style>
+                <table><thead><tr><th style="background-image: url('{url}'); background-repeat: no-repeat">Header</th></tr></thead>
+                <tbody>{}</tbody></table>
+            "#, "<tr><td>Body row</td></tr>".repeat(60)));
+            doc.render()?;
+            let layout = doc.laid_out.as_ref().ok_or(PdfError::NoSourceLoaded)?;
+            assert!(layout.pages.len() > 2);
+            assert!(layout.pages.iter().all(|page| {
+                page.ops
+                    .iter()
+                    .any(|op| matches!(op, PaintOp::Text(run) if run.text == "Header"))
+            }));
+            assert_eq!(
+                layout.background_identity_count, 1,
+                "cache must not grow with header repetitions"
+            );
+            assert_eq!(layout.diagnostics.len(), usize::from(!valid));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn repeated_svg_placements_share_one_command_tree() -> Result<()> {
         let mut resolver = MemoryResourceResolver::new();
         resolver.insert(

@@ -129,6 +129,8 @@ pub(crate) struct LaidOutDocument {
     pub(crate) outlines: Vec<OutlineEntry>,
     pub(crate) fonts: FontRegistry,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    #[cfg(test)]
+    pub(crate) background_identity_count: usize,
 }
 
 /// Inputs bundled for [`layout_document`].
@@ -213,7 +215,7 @@ pub(crate) fn layout_document(
             {
                 engine.cur_y = engine.cur_y.max(y + body_style.padding.top + height);
             }
-            engine.finish_background(
+            engine.finish_decoration(
                 (0, idx),
                 [
                     content_x - body_style.padding.left,
@@ -222,12 +224,15 @@ pub(crate) fn layout_document(
                 ],
                 &body_style,
                 body_style.padding.bottom,
+                false,
             )?;
         }
     }
 
     engine.render_margin_boxes()?;
 
+    #[cfg(test)]
+    let background_identity_count = engine.background_images.len();
     let LaidOutParts {
         pages,
         images,
@@ -242,6 +247,8 @@ pub(crate) fn layout_document(
         outlines,
         fonts,
         diagnostics,
+        #[cfg(test)]
+        background_identity_count,
     })
 }
 
@@ -261,6 +268,27 @@ struct ListContext {
     depth: usize,
 }
 
+#[derive(Debug)]
+struct InlineBackground {
+    outer: Option<Arc<Self>>,
+    image: Arc<Background>,
+    color: Color,
+}
+
+impl InlineBackground {
+    fn extend(outer: Option<Arc<Self>>, style: &ComputedStyle) -> Option<Arc<Self>> {
+        if style.background.image.is_some() || style.background_color.is_visible() {
+            Some(Arc::new(Self {
+                outer,
+                image: Arc::clone(&style.background),
+                color: style.background_color,
+            }))
+        } else {
+            outer
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum InlineItem {
     Text {
@@ -269,7 +297,7 @@ enum InlineItem {
         font_size: f64,
         color: Color,
         background: Color,
-        background_image: Option<Arc<Background>>,
+        background_image: Option<Arc<InlineBackground>>,
         underline: bool,
         line_through: bool,
         white_space: WhiteSpace,
@@ -546,7 +574,13 @@ impl LayoutEngine<'_> {
                         {
                             active_link = Some(Arc::from(href.trim()));
                         }
-                        self.collect_inline_element(child_id, &style, active_link.clone(), &mut inline_buf)?;
+                        self.collect_inline_element(
+                            child_id,
+                            &style,
+                            active_link.clone(),
+                            &mut inline_buf,
+                            None,
+                        )?;
                         active_link = prev_link;
                     }
                 }
@@ -609,7 +643,7 @@ impl LayoutEngine<'_> {
             let layer = self.reserve_background(&style.background);
             self.layout_table(node_id, style, block_x, box_w)?;
             if let Some(idx) = layer {
-                self.finish_background((start.0, idx), [block_x, start.1, box_w], style, 0.0)?;
+                self.finish_decoration((start.0, idx), [block_x, start.1, box_w], style, 0.0, false)?;
             }
             self.cur_y += style.margin.bottom;
             if style.page_break_after == PageBreak::Always {
@@ -645,39 +679,26 @@ impl LayoutEngine<'_> {
 
         let start_page = self.cur_page;
         let start_y = self.cur_y;
-        let bg_op_idx = if style.background.image.is_none() && style.background_color.is_visible() {
-            self.charge_draw_ops(1)?;
-            let idx = self.pages[start_page].ops.len();
-            self.pages[start_page].ops.push(PaintOp::Rect(RectOp {
-                x: block_x,
-                y: start_y,
-                w: box_w,
-                h: 0.0,
-                color: style.background_color,
-            }));
-            self.page_has_content = true;
-            Some(idx)
-        } else {
-            None
-        };
-
-        let image_op_idx = self.reserve_background(&style.background);
-        let border_op_idx = if [
+        let has_border = [
             &style.border_top,
             &style.border_right,
             &style.border_bottom,
             &style.border_left,
         ]
         .into_iter()
-        .any(visible_border)
-        {
-            let ops = &mut self.pages[start_page].ops;
-            let index = ops.len();
-            ops.push(PaintOp::Group(Vec::new()));
-            Some(index)
-        } else {
-            None
-        };
+        .any(visible_border);
+        let decoration =
+            if has_border || style.background_color.is_visible() || style.background.image.is_some() {
+                let ops = &mut self.pages[start_page].ops;
+                let index = ops.len();
+                ops.push(PaintOp::Group(Vec::new()));
+                Some(index)
+            } else {
+                None
+            };
+        if style.background.image.is_none() && style.background_color.is_visible() {
+            self.page_has_content = true;
+        }
 
         let inner_x = block_x + style.border_left.width + style.padding.left;
         let inner_w = (box_w
@@ -745,24 +766,14 @@ impl LayoutEngine<'_> {
             }
         }
 
-        // Back-patch background rect and draw borders when on a single page
-        if self.cur_page == start_page {
-            let total_h = (self.cur_y - start_y).max(0.0);
-            if let Some(idx) = bg_op_idx
-                && let PaintOp::Rect(ref mut r) = self.pages[start_page].ops[idx]
-            {
-                r.h = total_h;
-            }
-            if let Some(idx) = border_op_idx {
-                let borders: Vec<_> = box_borders(block_x, start_y, box_w, total_h, style).collect();
-                self.charge_draw_ops(borders.len())?;
-                self.pages[start_page].ops[idx] = PaintOp::Group(borders);
-                self.page_has_content = true;
-            }
-        }
-
-        if let Some(idx) = image_op_idx {
-            self.finish_background((start_page, idx), [block_x, start_y, box_w], style, 0.0)?;
+        if let Some(idx) = decoration {
+            self.finish_decoration(
+                (start_page, idx),
+                [block_x, start_y, box_w],
+                style,
+                0.0,
+                has_border,
+            )?;
         }
 
         self.cur_y += style.margin.bottom;
@@ -834,7 +845,7 @@ impl LayoutEngine<'_> {
                         } else {
                             None
                         };
-                        self.collect_inline_element(child_id, &child_style, link, &mut inline_buf)?;
+                        self.collect_inline_element(child_id, &child_style, link, &mut inline_buf, None)?;
                     }
                 }
             }
@@ -852,6 +863,7 @@ impl LayoutEngine<'_> {
         style: &ComputedStyle,
         link: Option<Arc<str>>,
         out: &mut Vec<InlineItem>,
+        outer: Option<Arc<InlineBackground>>,
     ) -> Result<()> {
         let tag = self.dom.tag_name(node_id).unwrap_or("");
         if tag == "br" {
@@ -869,13 +881,14 @@ impl LayoutEngine<'_> {
             return Ok(());
         }
 
+        let layers = InlineBackground::extend(outer, style);
         let children = self.dom.node(node_id).children.clone();
         for child_id in children {
             match &self.dom.node(child_id).kind {
                 NodeKind::Comment | NodeKind::Document => {}
                 NodeKind::Text(t) => {
                     if !t.is_empty() {
-                        self.push_text_inline(t, style, link.clone(), out);
+                        self.push_text_with_background(t, style, link.clone(), out, layers.clone());
                     }
                 }
                 NodeKind::Element { tag: ctag, .. } => {
@@ -892,7 +905,7 @@ impl LayoutEngine<'_> {
                     } else {
                         link.clone()
                     };
-                    self.collect_inline_element(child_id, &cstyle, child_link, out)?;
+                    self.collect_inline_element(child_id, &cstyle, child_link, out, layers.clone())?;
                 }
             }
         }
@@ -1036,12 +1049,13 @@ impl LayoutEngine<'_> {
         Some(index)
     }
 
-    fn finish_background(
+    fn finish_decoration(
         &mut self,
         (first, index): (usize, usize),
         [x, start_y, w]: [f64; 3],
         style: &ComputedStyle,
         extra_height: f64,
+        paint_borders: bool,
     ) -> Result<()> {
         for page in first..=self.cur_page {
             let page_style = &self.pages[page].style;
@@ -1077,6 +1091,18 @@ impl LayoutEngine<'_> {
                         color: style.background_color,
                     }),
                 );
+            }
+            if paint_borders && valid_background_box(rect) {
+                let before = ops.len();
+                ops.extend(box_borders(
+                    x,
+                    y,
+                    w,
+                    h,
+                    style,
+                    [page == first, true, page == self.cur_page, true],
+                ));
+                self.charge_draw_ops(ops.len() - before)?;
             }
             if page == self.cur_page && !ops.is_empty() {
                 self.page_has_content = true;
@@ -1208,12 +1234,49 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
+    fn paint_inline_backgrounds(&mut self, layer: &InlineBackground, rect: [f64; 4]) -> Result<()> {
+        if let Some(outer) = &layer.outer {
+            self.paint_inline_backgrounds(outer, rect)?;
+        }
+        let [x, y, w, h] = rect;
+        if layer.color.is_visible() {
+            self.push_op(PaintOp::Rect(RectOp {
+                x,
+                y,
+                w,
+                h,
+                color: layer.color,
+            }))?;
+        }
+        let ops = self.background_ops(&layer.image, rect, [0.0; 4])?;
+        if !ops.is_empty() {
+            self.push_op(PaintOp::Group(ops))?;
+        }
+        Ok(())
+    }
+
     fn push_text_inline(
         &mut self,
         text: &str,
         style: &ComputedStyle,
         link: Option<Arc<str>>,
         out: &mut Vec<InlineItem>,
+    ) {
+        let layers = if is_block_level(style.display) {
+            None
+        } else {
+            InlineBackground::extend(None, style)
+        };
+        self.push_text_with_background(text, style, link, out, layers);
+    }
+
+    fn push_text_with_background(
+        &mut self,
+        text: &str,
+        style: &ComputedStyle,
+        link: Option<Arc<str>>,
+        out: &mut Vec<InlineItem>,
+        background_image: Option<Arc<InlineBackground>>,
     ) {
         let primary = self.fonts.resolve(
             &style.font_families,
@@ -1222,10 +1285,7 @@ impl LayoutEngine<'_> {
             &self.options.default_font,
         );
         let line_height = style.effective_line_height(self.options.font_height_ratio);
-        let background_image = (!is_block_level(style.display) && style.background.image.is_some())
-            .then(|| Arc::clone(&style.background));
-
-        let background_color = if is_block_level(style.display) && style.background.image.is_some() {
+        let background_color = if background_image.is_some() || style.background.image.is_some() {
             Color::TRANSPARENT
         } else {
             style.background_color
@@ -1357,11 +1417,7 @@ impl LayoutEngine<'_> {
                         }))?;
                     }
                     if let Some(background) = background_image {
-                        let ops =
-                            self.background_ops(&background, [pen_x, line_top, width, line_h], [0.0; 4])?;
-                        if !ops.is_empty() {
-                            self.push_op(PaintOp::Group(ops))?;
-                        }
+                        self.paint_inline_backgrounds(&background, [pen_x, line_top, width, line_h])?;
                     }
                     self.push_op(PaintOp::Text(TextOp {
                         x: pen_x,
@@ -1687,7 +1743,7 @@ impl LayoutEngine<'_> {
                         }
                         h += self.estimate_block_height(child_id, &cstyle, inner_w)?;
                     } else {
-                        self.collect_inline_element(child_id, &cstyle, None, &mut inline_buf)?;
+                        self.collect_inline_element(child_id, &cstyle, None, &mut inline_buf, None)?;
                     }
                 }
                 _ => {}
@@ -1911,7 +1967,7 @@ impl LayoutEngine<'_> {
                         }
                         total_h += self.estimate_block_height(child_id, &s, inner_w)?;
                     } else {
-                        self.collect_inline_element(child_id, &s, None, &mut inline_buf)?;
+                        self.collect_inline_element(child_id, &s, None, &mut inline_buf, None)?;
                     }
                 }
                 _ => {}
@@ -2025,7 +2081,7 @@ impl LayoutEngine<'_> {
     }
 
     fn draw_box_borders(&mut self, x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) -> Result<()> {
-        for op in box_borders(x, y, w, h, style) {
+        for op in box_borders(x, y, w, h, style, [true; 4]) {
             self.push_op(op)?;
         }
         Ok(())
@@ -2135,7 +2191,7 @@ enum PlacedInline {
         font_size: f64,
         color: Color,
         background: Color,
-        background_image: Option<Arc<Background>>,
+        background_image: Option<Arc<InlineBackground>>,
         underline: bool,
         line_through: bool,
         width: f64,
@@ -2169,7 +2225,7 @@ fn is_block_level(display: Display) -> bool {
     )
 }
 
-fn same_background(a: Option<&Arc<Background>>, b: Option<&Arc<Background>>) -> bool {
+fn same_background(a: Option<&Arc<InlineBackground>>, b: Option<&Arc<InlineBackground>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -2181,7 +2237,14 @@ fn visible_border(edge: &crate::css::BorderEdge) -> bool {
     edge.visible && edge.width > 0.0 && edge.color.is_visible()
 }
 
-fn box_borders(x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) -> impl Iterator<Item = PaintOp> {
+fn box_borders(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    style: &ComputedStyle,
+    edges: [bool; 4],
+) -> impl Iterator<Item = PaintOp> {
     [
         (&style.border_top, x, y, x + w, y),
         (&style.border_right, x + w, y, x + w, y + h),
@@ -2189,8 +2252,9 @@ fn box_borders(x: f64, y: f64, w: f64, h: f64, style: &ComputedStyle) -> impl It
         (&style.border_left, x, y, x, y + h),
     ]
     .into_iter()
-    .filter_map(|(edge, x1, y1, x2, y2)| {
-        visible_border(edge).then_some(PaintOp::Line(LineOp {
+    .zip(edges)
+    .filter_map(|((edge, x1, y1, x2, y2), paint)| {
+        (paint && visible_border(edge)).then_some(PaintOp::Line(LineOp {
             x1,
             y1,
             x2,

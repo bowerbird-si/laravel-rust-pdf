@@ -1,6 +1,7 @@
 //! CSS 2.1 and CSS Paged Media Level 3 parser, selector matcher, and style cascade.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use crate::error::{PdfError, Result};
@@ -509,20 +510,26 @@ impl ComplexSelector {
     }
 }
 
-/// Aggregate selector matching work for one layout, including repeated measurements.
-pub(crate) struct SelectorWork(Cell<usize>);
+/// Shared selector work budget and inline declaration cache for one layout.
+pub(crate) struct SelectorWork {
+    remaining: Cell<usize>,
+    inline: RefCell<BTreeMap<NodeId, Arc<[Declaration]>>>,
+}
 
 impl SelectorWork {
     pub(crate) fn new() -> Self {
-        Self(Cell::new(10_000_000))
+        Self {
+            remaining: Cell::new(10_000_000),
+            inline: RefCell::default(),
+        }
     }
 
     fn charge(&self, count: usize) -> Result<()> {
         let remaining =
-            self.0.get().checked_sub(count).ok_or_else(|| {
+            self.remaining.get().checked_sub(count).ok_or_else(|| {
                 PdfError::LimitExceeded("CSS selector matching work exceeded limit".to_owned())
             })?;
-        self.0.set(remaining);
+        self.remaining.set(remaining);
         Ok(())
     }
 }
@@ -745,11 +752,15 @@ impl Stylesheet {
             }
         }
 
-        let inline_decls = dom
-            .attr(node_id, "style")
-            .map(|style| parse_declarations(&strip_css_comments(style)))
-            .unwrap_or_default();
-        for (idx, decl) in inline_decls.iter().enumerate() {
+        let inline_decls = dom.attr(node_id, "style").map(|style| {
+            Arc::clone(
+                work.inline
+                    .borrow_mut()
+                    .entry(node_id)
+                    .or_insert_with(|| Arc::from(parse_declarations(&strip_css_comments(style)))),
+            )
+        });
+        for (idx, decl) in inline_decls.as_deref().unwrap_or_default().iter().enumerate() {
             matched.push((decl.important, 1, (u16::MAX, 0, 0), idx, decl, None));
         }
 
@@ -1327,7 +1338,7 @@ fn background_image(value: &str) -> Option<Option<Arc<str>>> {
                         .filter(|&ch| ch != '\0')
                         .unwrap_or('\u{fffd}'),
                 );
-            } else if matches!(first, '\r' | '\n' | '\x0c') {
+            } else if is_css_newline(first) {
                 quote?;
                 if first == '\r' {
                     chars.next_if_eq(&'\n');
@@ -1413,12 +1424,19 @@ fn background_size(words: &[&str], length: impl Fn(&str) -> Option<Length>) -> O
 fn background_words(value: &str) -> Option<Vec<&str>> {
     let mut words = Vec::new();
     let (mut quote, mut depth, mut escaped, mut start) = (None, 0usize, false, 0);
-    for (i, c) in value.char_indices() {
+    let mut chars = value.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         if escaped {
             escaped = false;
+            if c == '\r' {
+                chars.next_if(|&(_, next)| next == '\n');
+            }
         } else if c == '\\' {
             escaped = true;
         } else if let Some(q) = quote {
+            if is_css_newline(c) {
+                return None;
+            }
             if c == q {
                 quote = None;
             }
@@ -1877,6 +1895,19 @@ fn named_color(name: &str) -> Option<Color> {
     })
 }
 
+const fn is_css_newline(c: char) -> bool {
+    matches!(c, '\r' | '\n' | '\x0c')
+}
+
+// Skip an escape and its next byte, treating CRLF as one CSS newline.
+fn css_escape_len(bytes: &[u8], i: usize) -> usize {
+    if bytes.get(i + 1..i + 3) == Some(b"\r\n") {
+        3
+    } else {
+        2
+    }
+}
+
 fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut chars = css.chars().peekable();
@@ -1887,9 +1918,12 @@ fn strip_css_comments(css: &str) -> String {
             out.push(c);
             if let Some(next) = chars.next() {
                 out.push(next);
+                if next == '\r' && chars.next_if_eq(&'\n').is_some() {
+                    out.push('\n');
+                }
             }
         } else if let Some(q) = quote {
-            if q == c {
+            if q == c || is_css_newline(c) {
                 quote = None;
             }
             out.push(c);
@@ -1965,10 +1999,10 @@ fn extract_braced_block<'a>(input: &'a str, i: &mut usize, max_depth: usize) -> 
         let b = bytes[*i];
         if let Some(q) = quote {
             if b == b'\\' && *i + 1 < bytes.len() {
-                *i += 2;
+                *i += css_escape_len(bytes, *i);
                 continue;
             }
-            if b == q {
+            if b == q || is_css_newline(char::from(b)) {
                 quote = None;
             }
         } else {
@@ -2521,15 +2555,15 @@ fn split_declarations(body: &str) -> Vec<&str> {
         let b = bytes[i];
         if let Some(q) = quote {
             if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
+                i += css_escape_len(bytes, i);
                 continue;
             }
-            if b == q {
+            if b == q || is_css_newline(char::from(b)) {
                 quote = None;
             }
         } else {
             match b {
-                b'\\' if i + 1 < bytes.len() => i += 1,
+                b'\\' if i + 1 < bytes.len() => i += css_escape_len(bytes, i) - 1,
                 b'\'' | b'"' => quote = Some(b),
                 b'(' => paren += 1,
                 b')' => paren = paren.saturating_sub(1),
@@ -2586,6 +2620,21 @@ mod tests {
             "linear-gradient(red, blue)",
         ] {
             assert!(background_image(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn escaped_css_newlines_keep_background_urls_in_the_same_string() {
+        for newline in ["\n", "\r", "\r\n", "\x0c"] {
+            let url = format!("url('asset\\{newline}.png')");
+            let css = strip_css_comments(&format!("background: {url} no-repeat; color: red"));
+            let declarations = parse_declarations(&css);
+            assert_eq!(declarations.len(), 2);
+            assert!(matches!(
+                &declarations[0].background,
+                Some(BackgroundDeclaration::Shorthand(tokens))
+                    if matches!(&tokens[0], BackgroundToken::Image(Some(src)) if src.as_ref() == "asset.png")
+            ));
         }
     }
 
@@ -2679,9 +2728,19 @@ mod tests {
         assert_eq!(selectors.len(), 2);
 
         // A budget sized to the DP state space, far below the number of paths.
-        let work = SelectorWork(Cell::new(1_000));
+        let work = SelectorWork {
+            remaining: Cell::new(1_000),
+            ..SelectorWork::new()
+        };
         assert!(!selectors[0].matches(&dom, span, &work)?);
-        assert!(selectors[1].matches(&dom, span, &SelectorWork(Cell::new(1_000)))?);
+        assert!(selectors[1].matches(
+            &dom,
+            span,
+            &SelectorWork {
+                remaining: Cell::new(1_000),
+                ..SelectorWork::new()
+            }
+        )?);
         assert!(matches!(
             selectors[0].matches(&dom, span, &work),
             Err(PdfError::LimitExceeded(ref msg)) if msg.contains("CSS selector matching")
