@@ -1283,3 +1283,28 @@ fn css_bad_strings_cannot_expose_commented_background_urls() {
         }
     }
 }
+
+#[test]
+fn css_hex_escape_terminators_cannot_expose_commented_background_urls() {
+    for whitespace in ["\r\n", "\n", "\r", "\x0c", " ", "\t"] {
+        let css = format!(
+            "font-family: '\\41{whitespace}'; /* ' ; background-image: url(data:image/png;base64,{BACKGROUND_PNG}); */; color: blue"
+        );
+        for html in [
+            format!("<style>div {{{css}}}</style><div>Header</div>"),
+            format!(r#"<div style="{css}">Header</div>"#),
+        ] {
+            let resolver = Arc::new(BackgroundCountingResolver::default());
+            let mut doc = Document::new().with_resolver(resolver.clone());
+            doc.load_html(html);
+            let pdf = doc.output().expect("hex escaped string");
+            let facts = PdfFacts::parse(&pdf);
+            assert_eq!(resolver.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert_eq!(facts.image_count, 0);
+            assert!(
+                facts.rgb_present([0, 0, 255]),
+                "following color declaration must survive"
+            );
+        }
+    }
+}

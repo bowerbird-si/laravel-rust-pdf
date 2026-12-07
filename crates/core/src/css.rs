@@ -510,17 +510,17 @@ impl ComplexSelector {
     }
 }
 
-/// Shared selector work budget and inline declaration cache for one layout.
+/// Shared selector work budget and inline background URL cache for one layout.
 pub(crate) struct SelectorWork {
     remaining: Cell<usize>,
-    inline: RefCell<BTreeMap<NodeId, Arc<[Declaration]>>>,
+    inline_urls: RefCell<BTreeMap<(NodeId, usize, usize), Arc<str>>>,
 }
 
 impl SelectorWork {
     pub(crate) fn new() -> Self {
         Self {
             remaining: Cell::new(10_000_000),
-            inline: RefCell::default(),
+            inline_urls: RefCell::default(),
         }
     }
 
@@ -753,12 +753,20 @@ impl Stylesheet {
         }
 
         let inline_decls = dom.attr(node_id, "style").map(|style| {
-            Arc::clone(
-                work.inline
-                    .borrow_mut()
-                    .entry(node_id)
-                    .or_insert_with(|| Arc::from(parse_declarations(&strip_css_comments(style)))),
-            )
+            let mut urls = work.inline_urls.borrow_mut();
+            parse_declarations_with_urls(&strip_css_comments(style), |decl, token, value| {
+                // Node style text is immutable during layout. Each declaration/token
+                // position names one URL, including in the background shorthand.
+                let key = (node_id, decl, token);
+                if let Some(src) = urls.get(&key) {
+                    return Some(Some(Arc::clone(src)));
+                }
+                let image = background_image(value)?;
+                if let Some(src) = &image {
+                    urls.insert(key, Arc::clone(src));
+                }
+                Some(image)
+            })
         });
         for (idx, decl) in inline_decls.as_deref().unwrap_or_default().iter().enumerate() {
             matched.push((decl.important, 1, (u16::MAX, 0, 0), idx, decl, None));
@@ -1423,16 +1431,15 @@ fn background_size(words: &[&str], length: impl Fn(&str) -> Option<Length>) -> O
 /// Split the shorthand without breaking quoted strings or function arguments.
 fn background_words(value: &str) -> Option<Vec<&str>> {
     let mut words = Vec::new();
-    let (mut quote, mut depth, mut escaped, mut start) = (None, 0usize, false, 0);
+    let (mut quote, mut depth, mut start) = (None, 0usize, 0);
     let mut chars = value.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if escaped {
-            escaped = false;
-            if c == '\r' {
-                chars.next_if(|&(_, next)| next == '\n');
+        if c == '\\' {
+            let end = i + css_escape_len(value.as_bytes(), i);
+            if end == i + 1 {
+                return None;
             }
-        } else if c == '\\' {
-            escaped = true;
+            while chars.next_if(|&(offset, _)| offset < end).is_some() {}
         } else if let Some(q) = quote {
             if is_css_newline(c) {
                 return None;
@@ -1464,14 +1471,18 @@ fn background_words(value: &str) -> Option<Vec<&str>> {
     if start < value.len() {
         words.push(&value[start..]);
     }
-    (depth == 0 && quote.is_none() && !escaped && words.len() <= 8).then_some(words)
+    (depth == 0 && quote.is_none() && words.len() <= 8).then_some(words)
 }
 
-fn background_tokens(value: &str) -> Option<Vec<BackgroundToken>> {
+fn background_tokens(
+    value: &str,
+    mut image_url: impl FnMut(usize, &str) -> Option<Option<Arc<str>>>,
+) -> Option<Vec<BackgroundToken>> {
     background_words(value)?
         .into_iter()
-        .map(|word| {
-            if let Some(image) = background_image(word) {
+        .enumerate()
+        .map(|(index, word)| {
+            if let Some(image) = image_url(index, word) {
                 Some(BackgroundToken::Image(image))
             } else if let Some(repeat) = background_repeat(word) {
                 Some(BackgroundToken::Repeat(repeat))
@@ -1899,29 +1910,38 @@ const fn is_css_newline(c: char) -> bool {
     matches!(c, '\r' | '\n' | '\x0c')
 }
 
-// Skip an escape and its next byte, treating CRLF as one CSS newline.
-fn css_escape_len(bytes: &[u8], i: usize) -> usize {
-    if bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-        3
+/// Length from the backslash through the complete CSS escape, including one
+/// optional whitespace after a hexadecimal escape. CRLF counts as one newline.
+fn css_escape_len(bytes: &[u8], slash: usize) -> usize {
+    let start = slash + 1;
+    let Some(&first) = bytes.get(start) else {
+        return 1;
+    };
+    let hex = bytes[start..]
+        .iter()
+        .take(6)
+        .take_while(|b| b.is_ascii_hexdigit())
+        .count();
+    let end = start + hex;
+    if bytes.get(end..end + 2) == Some(b"\r\n") {
+        1 + hex + 2
+    } else if hex == 0 {
+        1 + utf8_char_len(first)
     } else {
-        2
+        1 + hex + usize::from(bytes.get(end).is_some_and(u8::is_ascii_whitespace))
     }
 }
 
 fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
-    let mut chars = css.chars().peekable();
+    let mut chars = css.char_indices().peekable();
     let mut quote = None;
     let mut unquoted_url = false;
-    while let Some(c) = chars.next() {
+    while let Some((i, c)) = chars.next() {
         if c == '\\' {
-            out.push(c);
-            if let Some(next) = chars.next() {
-                out.push(next);
-                if next == '\r' && chars.next_if_eq(&'\n').is_some() {
-                    out.push('\n');
-                }
-            }
+            let end = i + css_escape_len(css.as_bytes(), i);
+            out.push_str(&css[i..end]);
+            while chars.next_if(|&(offset, _)| offset < end).is_some() {}
         } else if let Some(q) = quote {
             if q == c || is_css_newline(c) {
                 quote = None;
@@ -1932,11 +1952,11 @@ fn strip_css_comments(css: &str) -> String {
                 unquoted_url = false;
             }
             out.push(c);
-        } else if c == '/' && chars.next_if_eq(&'*').is_some() {
+        } else if c == '/' && chars.next_if(|&(_, c)| c == '*').is_some() {
             // Do not join the tokens on either side of a removed comment.
             out.push(' ');
-            while let Some(inner) = chars.next() {
-                if inner == '*' && chars.next_if_eq(&'/').is_some() {
+            while let Some((_, inner)) = chars.next() {
+                if inner == '*' && chars.next_if(|&(_, c)| c == '/').is_some() {
                     break;
                 }
             }
@@ -1951,8 +1971,8 @@ fn strip_css_comments(css: &str) -> String {
                     ch.is_alphanumeric() || matches!(ch, '-' | '_' | '\\') || !ch.is_ascii()
                 })
                 && !matches!(
-                    chars.clone().find(|ch| !ch.is_ascii_whitespace()),
-                    Some('\'' | '"')
+                    chars.clone().find(|&(_, ch)| !ch.is_ascii_whitespace()),
+                    Some((_, '\'' | '"'))
                 )
             {
                 unquoted_url = true;
@@ -2504,8 +2524,15 @@ fn parse_simple_selector(raw: &str) -> Option<SimpleSelector> {
 }
 
 pub(crate) fn parse_declarations(body: &str) -> Vec<Declaration> {
+    parse_declarations_with_urls(body, |_, _, value| background_image(value))
+}
+
+fn parse_declarations_with_urls(
+    body: &str,
+    mut image_url: impl FnMut(usize, usize, &str) -> Option<Option<Arc<str>>>,
+) -> Vec<Declaration> {
     let mut out = Vec::new();
-    for raw_decl in split_declarations(body) {
+    for (index, raw_decl) in split_declarations(body).into_iter().enumerate() {
         let trimmed = raw_decl.trim();
         let Some((prop, val_raw)) = trimmed.split_once(':') else {
             continue;
@@ -2529,8 +2556,9 @@ pub(crate) fn parse_declarations(body: &str) -> Vec<Declaration> {
             // stylesheet rule share even large data URLs instead of decoding
             // the CSS string again for every matching element.
             let background = match property.as_str() {
-                "background-image" => background_image(&value).map(BackgroundDeclaration::Image),
-                "background" => background_tokens(&value).map(BackgroundDeclaration::Shorthand),
+                "background-image" => image_url(index, 0, &value).map(BackgroundDeclaration::Image),
+                "background" => background_tokens(&value, |token, word| image_url(index, token, word))
+                    .map(BackgroundDeclaration::Shorthand),
                 _ => None,
             };
             out.push(Declaration {
@@ -2586,6 +2614,30 @@ fn split_declarations(body: &str) -> Vec<&str> {
 mod tests {
     use super::*;
     use crate::html::parse_html;
+
+    #[test]
+    fn inline_url_cache_retains_only_background_urls() -> Result<()> {
+        let options = EngineOptions::default();
+        let dom = parse_html(
+            r#"<div style="width: 20pt; --unknown: unrelated; background: red; background-image: none"></div>
+            <p style="color: red; background: url(outer.png) no-repeat"></p>"#,
+            &options.limits,
+            false,
+        )?;
+        let root = ComputedStyle::root_default("serif");
+        let sheet = Stylesheet::default();
+        let work = SelectorWork::new();
+        for (tag, count) in [("div", 0), ("p", 1)] {
+            let node = (0..dom.nodes.len())
+                .find(|&node| dom.tag_name(node) == Some(tag))
+                .ok_or_else(|| PdfError::Render(format!("missing {tag}")))?;
+            for _ in 0..2 {
+                sheet.compute_style(&dom, node, &root, 96.0, 12.0, &work)?;
+                assert_eq!(work.inline_urls.borrow().len(), count);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn background_url_css_strings_and_declaration_boundaries() {

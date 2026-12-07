@@ -216,27 +216,51 @@ fn svg_background_clips_both_the_box_and_the_tile_viewport() {
 fn paginated_block_borders_stay_between_background_and_foreground() {
     let pdf = render(&format!(
         r#"<style>@page {{ size: letter; margin: 20pt }} body {{ margin: 0 }}</style>
-        <div style="width: 100pt; border: 2pt solid black; background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / cover">
-            <div>First</div><div style="page-break-before: always">Second</div>
+        <div style="width: 100pt; border: 2pt solid black; background: red url(data:image/png;base64,{WIDE_PNG}) no-repeat center / cover">
+            <div>First</div><div style="page-break-before: always; height: 40pt">Second</div>
         </div>"#
     ));
     let facts = PdfFacts::parse(&pdf);
     assert_eq!(facts.page_count, 2);
     assert_eq!(facts.text_pages("First"), vec![1]);
     assert_eq!(facts.text_pages("Second"), vec![2]);
-    for graphics in &facts.page_graphics {
-        assert_eq!(graphics.iter().filter(|line| line.ends_with(" RG")).count(), 3);
-    }
     let raw = String::from_utf8_lossy(&pdf);
-    let mut fragments = raw.split("/Im1 Do");
-    assert!(fragments.next().is_some());
-    for text in ["(First) Tj", "(Second) Tj"] {
-        let fragment = fragments.next().expect("fragment following image");
-        let text_at = fragment.find(text).expect("foreground text");
-        assert_eq!(fragment[..text_at].matches("0 0 0 RG").count(), 3);
-        assert!(!fragment[text_at..].contains("0 0 0 RG"));
+    let streams: Vec<_> = raw
+        .split("\nstream\n")
+        .filter_map(|stream| stream.split_once("\nendstream").map(|(content, _)| content))
+        .filter(|stream| stream.contains("/Im1 Do"))
+        .collect();
+    assert_eq!(streams.len(), 2);
+
+    for (stream, text, edges) in [
+        (
+            streams[0],
+            "(First) Tj",
+            ["20 772 m\n120 772 l", "120 772 m\n120 20 l", "20 772 m\n20 20 l"],
+        ),
+        (
+            streams[1],
+            "(Second) Tj",
+            [
+                "120 772 m\n120 730 l",
+                "20 730 m\n120 730 l",
+                "20 772 m\n20 730 l",
+            ],
+        ),
+    ] {
+        let fill = stream.find("1 0 0 rg").expect("background color");
+        let clip = stream.find(" re\nW\nn").expect("image clip");
+        let image = stream.find("/Im1 Do").expect("background image");
+        let text = stream.find(text).expect("foreground text");
+        assert!(fill < clip && clip < image && image < text);
+        assert_eq!(stream.matches("0 0 0 RG").count(), edges.len());
+        for edge in edges {
+            let edge_at = stream
+                .find(edge)
+                .unwrap_or_else(|| panic!("missing edge {edge:?} in {stream}"));
+            assert!(image < edge_at && edge_at < text);
+        }
     }
-    assert!(fragments.next().is_none());
 }
 
 #[test]
@@ -244,22 +268,32 @@ fn nested_inline_text_paints_ancestor_and_inner_backgrounds_in_order() {
     for nested in [false, true] {
         let style = if nested {
             format!(
-                r#"style="background: url(data:image/png;base64,{REPAIRED_PNG}) no-repeat center / contain""#
+                r#"style="background: url(data:image/png;base64,{REPAIRED_PNG}) no-repeat center / 2pt 5pt""#
             )
         } else {
             String::new()
         };
         let pdf = render(&format!(
-            r#"<p><span style="background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / contain"><strong {style}>Nested</strong></span></p>"#
+            r#"<p><span style="background: url(data:image/png;base64,{WIDE_PNG}) no-repeat center / 4pt 3pt"><strong {style}>Nested</strong></span></p>"#
         ));
         let facts = PdfFacts::parse(&pdf);
         assert_eq!(facts.image_count, if nested { 2 } else { 1 });
+        let matrices = image_matrices(&String::from_utf8_lossy(&pdf));
+        let sizes: Vec<_> = matrices.iter().map(|m| [m[0], m[3]]).collect();
+        assert_eq!(
+            sizes,
+            if nested {
+                vec![[4.0, 3.0], [2.0, 5.0]]
+            } else {
+                vec![[4.0, 3.0]]
+            }
+        );
         let raw = String::from_utf8_lossy(&pdf);
-        let outer = raw.find("/Im1 Do").expect("outer background");
+        let outer = raw.find("4 0 0 3 ").expect("outer background");
         let text = raw.find("(Nested) Tj").expect("foreground text");
         assert!(outer < text);
         if nested {
-            let inner = raw.find("/Im2 Do").expect("inner background");
+            let inner = raw.find("2 0 0 5 ").expect("inner background");
             assert!(outer < inner && inner < text);
         }
     }
