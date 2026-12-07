@@ -1,7 +1,7 @@
 //! CSS 2.1 and CSS Paged Media Level 3 parser, selector matcher, and style cascade.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::error::{PdfError, Result};
 use crate::html::{DomTree, NodeId, NodeKind};
@@ -127,6 +127,49 @@ pub(crate) enum Length {
     Percent(f64),
 }
 
+/// A single background layer. The positioning area is resolved during layout.
+#[derive(Debug, Clone)]
+pub(crate) struct Background {
+    pub(crate) image: Option<BackgroundImage>,
+    pub(crate) repeat: BackgroundRepeat,
+    pub(crate) position: [Length; 2],
+    pub(crate) size: BackgroundSize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BackgroundImage {
+    pub(crate) src: Arc<str>,
+    pub(crate) base: Option<Arc<BaseContext>>,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self {
+            image: None,
+            repeat: BackgroundRepeat::Both,
+            position: [Length::Percent(0.0); 2],
+            size: BackgroundSize::Explicit([Length::Auto; 2]),
+        }
+    }
+}
+
+static DEFAULT_BACKGROUND: LazyLock<Arc<Background>> = LazyLock::new(Arc::default);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BackgroundRepeat {
+    Both,
+    X,
+    Y,
+    Neither,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BackgroundSize {
+    Explicit([Length; 2]),
+    Cover,
+    Contain,
+}
+
 /// CSS `list-style-type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ListStyleType {
@@ -157,6 +200,7 @@ pub(crate) struct ComputedStyle {
     pub(crate) height: Length,
     pub(crate) color: Color,
     pub(crate) background_color: Color,
+    pub(crate) background: Arc<Background>,
     pub(crate) font_families: Vec<String>,
     pub(crate) font_size: f64,
     pub(crate) font_bold: bool,
@@ -187,6 +231,7 @@ impl ComputedStyle {
             height: Length::Auto,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
+            background: Arc::clone(&DEFAULT_BACKGROUND),
             font_families: vec![default_font.to_owned()],
             font_size: 12.0,
             font_bold: false,
@@ -217,6 +262,7 @@ impl ComputedStyle {
             height: Length::Auto,
             color: parent.color,
             background_color: Color::TRANSPARENT,
+            background: Arc::clone(&DEFAULT_BACKGROUND),
             font_families: parent.font_families.clone(),
             font_size: parent.font_size,
             font_bold: parent.font_bold,
@@ -307,12 +353,28 @@ pub(crate) struct FontFaceRule {
     pub(crate) italic: bool,
 }
 
+#[derive(Debug, Clone)]
+enum BackgroundDeclaration {
+    Image(Option<Arc<str>>),
+    Shorthand(Vec<BackgroundToken>),
+}
+
+#[derive(Debug, Clone)]
+enum BackgroundToken {
+    Image(Option<Arc<str>>),
+    Repeat(BackgroundRepeat),
+    Color(Color),
+    Geometry(String),
+    Slash,
+}
+
 /// A single CSS declaration (`property: value [!important]`).
 #[derive(Debug, Clone)]
 pub(crate) struct Declaration {
     pub(crate) property: String,
     pub(crate) value: String,
     pub(crate) important: bool,
+    background: Option<BackgroundDeclaration>,
 }
 
 #[derive(Debug, Clone)]
@@ -470,6 +532,7 @@ struct StyleRule {
     selectors: Vec<ComplexSelector>,
     declarations: Vec<Declaration>,
     order: usize,
+    base: Arc<BaseContext>,
 }
 
 /// Collected stylesheet rules for a document.
@@ -497,7 +560,7 @@ impl Stylesheet {
             .filter(|&total| total <= options.limits.max_css_bytes)
             .ok_or_else(|| PdfError::LimitExceeded("aggregate CSS bytes exceeded limit".to_owned()))?;
         let cleaned = strip_css_comments(css);
-        self.parse_block(&cleaned, options, base, 0, &mut load_import)
+        self.parse_block(&cleaned, options, &Arc::new(base.clone()), 0, &mut load_import)
     }
 
     fn charge_rule(&mut self, max_rules: usize) -> Result<()> {
@@ -514,7 +577,7 @@ impl Stylesheet {
         &mut self,
         input: &str,
         options: &EngineOptions,
-        base: &BaseContext,
+        base: &Arc<BaseContext>,
         depth: usize,
         load_import: &mut impl FnMut(&mut Self, &str) -> Result<()>,
     ) -> Result<()> {
@@ -581,6 +644,7 @@ impl Stylesheet {
                         selectors,
                         declarations,
                         order,
+                        base: Arc::clone(base),
                     });
                 }
             }
@@ -655,7 +719,14 @@ impl Stylesheet {
         }
 
         // Gather matching declarations sorted by (important, origin_inline, specificity, order)
-        type MatchedDecl<'a> = (bool, u8, (u16, u16, u16), usize, &'a Declaration);
+        type MatchedDecl<'a> = (
+            bool,
+            u8,
+            (u16, u16, u16),
+            usize,
+            &'a Declaration,
+            Option<&'a Arc<BaseContext>>,
+        );
         let mut matched: Vec<MatchedDecl<'_>> = Vec::new();
         for rule in &self.rules {
             let mut best_spec: Option<(u16, u16, u16)> = None;
@@ -669,7 +740,7 @@ impl Stylesheet {
             }
             if let Some(spec) = best_spec {
                 for decl in &rule.declarations {
-                    matched.push((decl.important, 0, spec, rule.order, decl));
+                    matched.push((decl.important, 0, spec, rule.order, decl, Some(&rule.base)));
                 }
             }
         }
@@ -679,23 +750,23 @@ impl Stylesheet {
             .map(parse_declarations)
             .unwrap_or_default();
         for (idx, decl) in inline_decls.iter().enumerate() {
-            matched.push((decl.important, 1, (u16::MAX, 0, 0), idx, decl));
+            matched.push((decl.important, 1, (u16::MAX, 0, 0), idx, decl, None));
         }
 
-        matched.sort_by_key(|(imp, origin, spec, order, _)| (*imp, *origin, *spec, *order));
+        matched.sort_by_key(|(imp, origin, spec, order, _, _)| (*imp, *origin, *spec, *order));
 
         // Apply font-size first so `em` units in other properties use the resolved font-size
-        for (_, _, _, _, decl) in &matched {
+        for (_, _, _, _, decl, base) in &matched {
             if decl.property == "font-size" {
-                apply_declaration(decl, &mut style, parent.font_size, root_font_size, dpi);
+                apply_declaration(decl, &mut style, parent.font_size, root_font_size, dpi, *base);
             } else if decl.property == "font" {
                 apply_font_shorthand(&decl.value, &mut style, parent.font_size, root_font_size, dpi);
             }
         }
         let current_em = style.font_size;
-        for (_, _, _, _, decl) in &matched {
+        for (_, _, _, _, decl, base) in &matched {
             if decl.property != "font-size" && decl.property != "font" {
-                apply_declaration(decl, &mut style, current_em, root_font_size, dpi);
+                apply_declaration(decl, &mut style, current_em, root_font_size, dpi, *base);
             }
         }
 
@@ -937,7 +1008,15 @@ fn apply_font_shorthand(value: &str, style: &mut ComputedStyle, em_pt: f64, rem_
     }
 }
 
-fn apply_declaration(decl: &Declaration, style: &mut ComputedStyle, em_pt: f64, rem_pt: f64, dpi: f64) {
+fn apply_declaration(
+    decl: &Declaration,
+    style: &mut ComputedStyle,
+    em_pt: f64,
+    rem_pt: f64,
+    dpi: f64,
+    base: Option<&Arc<BaseContext>>,
+) {
+    let length = |word: &str| parse_length(word, em_pt, rem_pt, dpi);
     let val = decl.value.trim();
     match decl.property.as_str() {
         "display" => match val.to_ascii_lowercase().as_str() {
@@ -1072,12 +1151,37 @@ fn apply_declaration(decl: &Declaration, style: &mut ComputedStyle, em_pt: f64, 
                 style.background_color = c;
             }
         }
+        "background-image" => {
+            if let Some(BackgroundDeclaration::Image(src)) = &decl.background {
+                Arc::make_mut(&mut style.background).image = src.as_ref().map(|src| BackgroundImage {
+                    src: Arc::clone(src),
+                    base: base.cloned(),
+                });
+            }
+        }
+        "background-repeat" => {
+            if let Some(repeat) = background_repeat(val) {
+                Arc::make_mut(&mut style.background).repeat = repeat;
+            }
+        }
+        "background-position" => {
+            let words: Vec<_> = val.split_ascii_whitespace().take(3).collect();
+            if let Some(position) = background_position(&words, length) {
+                Arc::make_mut(&mut style.background).position = position;
+            }
+        }
+        "background-size" => {
+            let words: Vec<_> = val.split_ascii_whitespace().take(3).collect();
+            if let Some(size) = background_size(&words, length) {
+                Arc::make_mut(&mut style.background).size = size;
+            }
+        }
         "background" => {
-            for tok in val.split_ascii_whitespace() {
-                if let Some(c) = parse_color(tok) {
-                    style.background_color = c;
-                    break;
-                }
+            if let Some(BackgroundDeclaration::Shorthand(tokens)) = &decl.background
+                && let Some((background, color)) = background_shorthand(tokens, length, base)
+            {
+                style.background = Arc::new(background);
+                style.background_color = color;
             }
         }
         "font-family" => {
@@ -1186,6 +1290,242 @@ fn apply_declaration(decl: &Declaration, style: &mut ComputedStyle, em_pt: f64, 
         }
         _ => {}
     }
+}
+
+/// Parse a single URL, leaving unsupported layers and functions untouched in the cascade.
+fn background_image(value: &str) -> Option<Option<Arc<str>>> {
+    if value.eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let raw = value
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("url("))
+        .and_then(|_| value[4..].strip_suffix(')'))?
+        .trim_ascii();
+    let mut chars = raw.chars().peekable();
+    let quote = chars.next_if(|&c| matches!(c, '\'' | '"'));
+    let mut decoded = String::new();
+    while let Some(c) = chars.next() {
+        if Some(c) == quote {
+            return (chars.next().is_none() && !decoded.is_empty()).then(|| Some(Arc::from(decoded)));
+        }
+        if c == '\\' {
+            let first = chars.next()?;
+            if first.is_ascii_hexdigit() {
+                let mut scalar = first.to_digit(16)?;
+                for _ in 1..6 {
+                    let Some(next) = chars.next_if(char::is_ascii_hexdigit) else {
+                        break;
+                    };
+                    scalar = scalar * 16 + next.to_digit(16)?;
+                }
+                if chars.next_if(|c| c.is_ascii_whitespace()) == Some('\r') {
+                    chars.next_if_eq(&'\n');
+                }
+                decoded.push(
+                    char::from_u32(scalar)
+                        .filter(|&ch| ch != '\0')
+                        .unwrap_or('\u{fffd}'),
+                );
+            } else if matches!(first, '\r' | '\n' | '\x0c') {
+                quote?;
+                if first == '\r' {
+                    chars.next_if_eq(&'\n');
+                }
+            } else {
+                decoded.push(first);
+            }
+        } else {
+            if matches!(c, '\0' | '\n' | '\r' | '\x0c')
+                || (quote.is_none() && (c.is_ascii_whitespace() || matches!(c, '(' | ')' | '\'' | '"')))
+            {
+                return None;
+            }
+            decoded.push(c);
+        }
+    }
+    (quote.is_none() && !decoded.is_empty()).then(|| Some(Arc::from(decoded)))
+}
+
+fn background_repeat(value: &str) -> Option<BackgroundRepeat> {
+    match value.to_ascii_lowercase().as_str() {
+        "repeat" => Some(BackgroundRepeat::Both),
+        "repeat-x" => Some(BackgroundRepeat::X),
+        "repeat-y" => Some(BackgroundRepeat::Y),
+        "no-repeat" => Some(BackgroundRepeat::Neither),
+        _ => None,
+    }
+}
+
+fn background_position(words: &[&str], length: impl Fn(&str) -> Option<Length>) -> Option<[Length; 2]> {
+    fn axis(word: &str) -> Option<usize> {
+        match word {
+            "left" | "right" => Some(0),
+            "top" | "bottom" => Some(1),
+            _ => None,
+        }
+    }
+
+    let (a, b) = match words {
+        [a] => (a.to_ascii_lowercase(), "center".to_owned()),
+        [a, b] => (a.to_ascii_lowercase(), b.to_ascii_lowercase()),
+        _ => return None,
+    };
+    let parse = |word: &str| match word {
+        "left" | "top" => Some(Length::Percent(0.0)),
+        "center" => Some(Length::Percent(50.0)),
+        "right" | "bottom" => Some(Length::Percent(100.0)),
+        _ => length(word).filter(|v| *v != Length::Auto),
+    };
+    let aa = axis(&a);
+    let bb = axis(&b);
+    if aa.is_some() && aa == bb {
+        return None;
+    }
+    let (first, second) = (parse(&a)?, parse(&b)?);
+    let reversed = aa == Some(1) || bb == Some(0);
+    if reversed && words.len() == 2 && [a.as_str(), b.as_str()].iter().any(|w| length(w).is_some()) {
+        return None;
+    }
+    Some(if reversed {
+        [second, first]
+    } else {
+        [first, second]
+    })
+}
+
+fn background_size(words: &[&str], length: impl Fn(&str) -> Option<Length>) -> Option<BackgroundSize> {
+    let size = |word| match length(word)? {
+        Length::Auto => Some(Length::Auto),
+        v @ (Length::Pt(n) | Length::Percent(n)) if n >= 0.0 => Some(v),
+        _ => None,
+    };
+    match words {
+        [word] if word.eq_ignore_ascii_case("cover") => Some(BackgroundSize::Cover),
+        [word] if word.eq_ignore_ascii_case("contain") => Some(BackgroundSize::Contain),
+        [w] => Some(BackgroundSize::Explicit([size(w)?, Length::Auto])),
+        [w, h] => Some(BackgroundSize::Explicit([size(w)?, size(h)?])),
+        _ => None,
+    }
+}
+
+/// Split the shorthand without breaking quoted strings or function arguments.
+fn background_words(value: &str) -> Option<Vec<&str>> {
+    let mut words = Vec::new();
+    let (mut quote, mut depth, mut escaped, mut start) = (None, 0usize, false, 0);
+    for (i, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else {
+            match c {
+                '\'' | '"' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => depth = depth.checked_sub(1)?,
+                c if depth == 0 && (c.is_ascii_whitespace() || c == '/') => {
+                    if start < i {
+                        words.push(&value[start..i]);
+                    }
+                    if c == '/' {
+                        words.push("/");
+                    }
+                    if words.len() > 8 {
+                        return None;
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    if start < value.len() {
+        words.push(&value[start..]);
+    }
+    (depth == 0 && quote.is_none() && !escaped && words.len() <= 8).then_some(words)
+}
+
+fn background_tokens(value: &str) -> Option<Vec<BackgroundToken>> {
+    background_words(value)?
+        .into_iter()
+        .map(|word| {
+            if let Some(image) = background_image(word) {
+                Some(BackgroundToken::Image(image))
+            } else if let Some(repeat) = background_repeat(word) {
+                Some(BackgroundToken::Repeat(repeat))
+            } else if let Some(color) = parse_color(word) {
+                Some(BackgroundToken::Color(color))
+            } else if word == "/" {
+                Some(BackgroundToken::Slash)
+            } else if word.len() <= 128 {
+                // Position/size keywords or a dimensional token. Any unsupported token
+                // will be rejected when computing the style, including unknown functions.
+                Some(BackgroundToken::Geometry(word.to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn background_shorthand(
+    tokens: &[BackgroundToken],
+    length: impl Fn(&str) -> Option<Length> + Copy,
+    base: Option<&Arc<BaseContext>>,
+) -> Option<(Background, Color)> {
+    let (mut image, mut repeat, mut color, mut position, mut size) = (None, None, None, None, None);
+    let mut tokens = tokens;
+    while let [token, rest @ ..] = tokens {
+        tokens = rest;
+        match token {
+            BackgroundToken::Image(src) if image.is_none() => image = Some(src),
+            BackgroundToken::Repeat(v) if repeat.is_none() => repeat = Some(*v),
+            BackgroundToken::Color(v) if color.is_none() => color = Some(*v),
+            BackgroundToken::Geometry(word) if position.is_none() => {
+                if let [BackgroundToken::Geometry(next), tail @ ..] = tokens
+                    && let Some(v) = background_position(&[word, next], length)
+                {
+                    position = Some(v);
+                    tokens = tail;
+                } else {
+                    position = Some(background_position(&[word], length)?);
+                }
+                if let [
+                    BackgroundToken::Slash,
+                    BackgroundToken::Geometry(first),
+                    tail @ ..,
+                ] = tokens
+                {
+                    tokens = tail;
+                    if let [BackgroundToken::Geometry(second), rest @ ..] = tail
+                        && let Some(v) = background_size(&[first, second], length)
+                    {
+                        size = Some(v);
+                        tokens = rest;
+                    } else {
+                        size = Some(background_size(&[first], length)?);
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+
+    let defaults = Background::default();
+    let background = Background {
+        image: image.and_then(|src| src.as_ref()).map(|src| BackgroundImage {
+            src: Arc::clone(src),
+            base: base.cloned(),
+        }),
+        repeat: repeat.unwrap_or(defaults.repeat),
+        position: position.unwrap_or(defaults.position),
+        size: size.unwrap_or(defaults.size),
+    };
+    Some((background, color.unwrap_or(Color::TRANSPARENT)))
 }
 
 fn apply_line_height(val: &str, style: &mut ComputedStyle, rem_pt: f64, dpi: f64) {
@@ -1539,22 +1879,30 @@ fn named_color(name: &str) -> Option<Color> {
 
 fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
-    let bytes = css.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+    let mut chars = css.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(c);
+            if let Some(next) = chars.next() {
+                out.push(next);
             }
-            i = (i + 2).min(bytes.len());
+        } else if let Some(q) = quote {
+            if q == c {
+                quote = None;
+            }
+            out.push(c);
+        } else if c == '/' && chars.next_if_eq(&'*').is_some() {
+            while let Some(inner) = chars.next() {
+                if inner == '*' && chars.next_if_eq(&'/').is_some() {
+                    break;
+                }
+            }
         } else {
-            let ch_len = utf8_char_len(bytes[i]);
-            let end = (i + ch_len).min(bytes.len());
-            if let Ok(s) = std::str::from_utf8(&bytes[i..end]) {
-                out.push_str(s);
+            if matches!(c, '\'' | '"') {
+                quote = Some(c);
             }
-            i = end;
+            out.push(c);
         }
     }
     out
@@ -2114,16 +2462,27 @@ pub(crate) fn parse_declarations(body: &str) -> Vec<Declaration> {
         let mut value = val_raw.trim().to_owned();
         let mut important = false;
         let lower = value.to_ascii_lowercase();
-        if let Some(pos) = lower.rfind("!important") {
+        if let Some(prefix) = lower.strip_suffix("important")
+            && let Some(prefix) = prefix.trim_end().strip_suffix('!')
+        {
             important = true;
-            value.truncate(pos);
+            value.truncate(prefix.len());
             value = value.trim().to_owned();
         }
         if !value.is_empty() {
+            // Parse the URL only once per declaration. Repeated matches of a
+            // stylesheet rule share even large data URLs instead of decoding
+            // the CSS string again for every matching element.
+            let background = match property.as_str() {
+                "background-image" => background_image(&value).map(BackgroundDeclaration::Image),
+                "background" => background_tokens(&value).map(BackgroundDeclaration::Shorthand),
+                _ => None,
+            };
             out.push(Declaration {
                 property,
                 value,
                 important,
+                background,
             });
         }
     }
@@ -2149,6 +2508,7 @@ fn split_declarations(body: &str) -> Vec<&str> {
             }
         } else {
             match b {
+                b'\\' if i + 1 < bytes.len() => i += 1,
                 b'\'' | b'"' => quote = Some(b),
                 b'(' => paren += 1,
                 b')' => paren = paren.saturating_sub(1),
@@ -2171,6 +2531,115 @@ fn split_declarations(body: &str) -> Vec<&str> {
 mod tests {
     use super::*;
     use crate::html::parse_html;
+
+    #[test]
+    fn background_url_css_strings_and_declaration_boundaries() {
+        let cases = [
+            (
+                r#"URL( "data:image/png;base64,abc);def!important" )"#,
+                "data:image/png;base64,abc);def!important",
+            ),
+            (r#"url( image\).png )"#, "image).png"),
+            (r#"url('fo\6f \'bar.png')"#, "foo'bar.png"),
+            (r#"url(relative.png)"#, "relative.png"),
+            (
+                r#"url("nested/*literal*/asset.png")"#,
+                "nested/*literal*/asset.png",
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(background_image(raw).flatten().as_deref(), Some(expected));
+            let css = strip_css_comments(&format!("background-image: {raw}; color: red"));
+            let declarations = parse_declarations(&css);
+            assert_eq!(declarations.len(), 2, "{css}");
+            assert_eq!(declarations[1].property, "color");
+            assert!(!declarations[0].important, "{css}");
+        }
+        let declarations = parse_declarations("background-image: url(test.png) ! IMPORTANT");
+        assert!(declarations[0].important);
+        for bad in [
+            "url()",
+            "url(a b)",
+            "url('a'x)",
+            "url(a), url(b)",
+            "linear-gradient(red, blue)",
+        ] {
+            assert!(background_image(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn background_cascade_resets_only_for_valid_shorthands() -> Result<()> {
+        let options = EngineOptions::default();
+        let base = BaseContext {
+            path: Some("assets".to_owned()),
+            ..BaseContext::default()
+        };
+        let mut sheet = Stylesheet::default();
+        sheet.parse_into(
+            "div { background-image: url(lower.png) } #banner { background: red URL('hero.png') repeat-y top right / 50% auto }",
+            &options,
+            &base,
+            |_, _| Ok(()),
+        )?;
+        let root = ComputedStyle::root_default("serif");
+        let from_inline = |inline: &str| {
+            let dom = parse_html(
+                &format!(r#"<div id="banner" style="{inline}">Header</div>"#),
+                &options.limits,
+                false,
+            )?;
+            let node = (0..dom.nodes.len())
+                .find(|&id| dom.tag_name(id) == Some("div"))
+                .ok_or_else(|| PdfError::Render("missing test div".to_owned()))?;
+            sheet.compute_style(&dom, node, &root, 96.0, 12.0, &SelectorWork::new())
+        };
+
+        let invalid = from_inline("background: linear-gradient(red,blue); color: blue")?;
+        assert_eq!(
+            invalid.background.image.as_ref().map(|img| img.src.as_ref()),
+            Some("hero.png")
+        );
+        assert_eq!(
+            invalid
+                .background
+                .image
+                .as_ref()
+                .and_then(|img| img.base.as_deref()),
+            Some(&base)
+        );
+        assert_eq!(
+            invalid.background.position,
+            [Length::Percent(100.0), Length::Percent(0.0)]
+        );
+        assert!(matches!(invalid.background.repeat, BackgroundRepeat::Y));
+        assert!(matches!(
+            invalid.background.size,
+            BackgroundSize::Explicit([Length::Percent(50.0), Length::Auto])
+        ));
+
+        let override_image = from_inline("background-image: url(inline.png); background-color: #fff")?;
+        assert_eq!(
+            override_image
+                .background
+                .image
+                .as_ref()
+                .map(|img| img.src.as_ref()),
+            Some("inline.png")
+        );
+        assert!(matches!(override_image.background.repeat, BackgroundRepeat::Y));
+
+        let reset = from_inline("background: #fff")?;
+        assert_eq!(Some(reset.background_color), parse_color("white"));
+        assert!(reset.background.image.is_none());
+        assert_eq!(reset.background.position, [Length::Percent(0.0); 2]);
+        assert!(matches!(reset.background.repeat, BackgroundRepeat::Both));
+        assert!(matches!(
+            reset.background.size,
+            BackgroundSize::Explicit([Length::Auto, Length::Auto])
+        ));
+        Ok(())
+    }
 
     #[test]
     fn selector_work_is_charged_for_each_state() -> Result<()> {

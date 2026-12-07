@@ -1,0 +1,162 @@
+//! CSS background image geometry, paint ordering, and image-pool integration.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod common;
+
+use common::PdfFacts;
+use laravel_rust_pdf::{Document, OutputOptions};
+
+const ISSUE_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+// The posted PNG has an invalid IDAT CRC. No other bytes differ in the repaired fixture.
+const REPAIRED_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+const WIDE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII=";
+
+fn render(html: &str) -> Vec<u8> {
+    let mut doc = Document::new();
+    doc.load_html(html);
+    doc.output_with_options(OutputOptions::with_compression(false))
+        .expect("render PDF")
+}
+
+fn specimen(css: &str) -> Vec<u8> {
+    render(&format!(
+        r#"<style>@page {{ size: letter; margin: 0 }} body {{ margin: 0 }}</style>
+        <div style="width: 50pt; height: 40pt; background-image: url('data:image/png;base64,{WIDE_PNG}'); {css}">Header</div>"#
+    ))
+}
+
+fn image_matrices(pdf: &str) -> Vec<[f64; 6]> {
+    pdf.lines()
+        .zip(pdf.lines().skip(1))
+        .filter_map(|(transform, draw)| {
+            if !draw.starts_with("/Im") || !draw.ends_with(" Do") {
+                return None;
+            }
+            let nums: Vec<f64> = transform
+                .strip_suffix(" cm")?
+                .split_whitespace()
+                .map(|n| n.parse().expect("numeric matrix coordinate"))
+                .collect();
+            Some(nums.try_into().expect("image matrix"))
+        })
+        .collect()
+}
+
+#[test]
+fn issue_9_banner_paints_a_data_image_and_keeps_header_text() {
+    let html = format!(
+        r#"<!doctype html><html><head><style>.banner {{
+            width: 200 px;
+            height: 80 px;
+            background-image: url("data:image/png;base64,{REPAIRED_PNG}");
+            background-repeat: no-repeat;
+            background-size: cover;
+        }}</style></head><body><div class="banner">Header</div></body></html>"#
+    );
+    let pdf = render(&html);
+    let facts = PdfFacts::parse(&pdf);
+    assert_eq!(facts.image_count, 1);
+    assert_eq!(facts.text_pages("Header"), vec![1]);
+    let raw = String::from_utf8_lossy(&pdf);
+    assert_eq!(raw.matches("/Subtype /Image").count(), 1);
+    assert!(raw.contains(" re\nW\nn\nq\n"), "must clip the scaled image");
+
+    // Corrupt input still follows the <img> warning path and must not be embedded.
+    let mut doc = Document::new();
+    doc.load_html(html.replace(REPAIRED_PNG, ISSUE_PNG));
+    let pdf = doc.output().expect("non-strict render");
+    assert_eq!(PdfFacts::parse(&pdf).image_count, 0);
+    assert_eq!(doc.diagnostics().len(), 1);
+}
+
+#[test]
+fn background_size_position_and_clip_use_the_box_geometry() {
+    let pdf = specimen(
+        "background-size: cover; background-position: center; background-repeat: no-repeat; background-color: #f00; color: blue; border: 2pt solid black",
+    );
+    let raw = String::from_utf8_lossy(&pdf);
+    let color = raw.find("1 0 0 rg").expect("background fill");
+    let clip = raw.find(" re\nW\nn").expect("background clip");
+    let tile = raw.find("/Im1 Do").expect("background placement");
+    let text = raw.find("(Header) Tj").expect("header text");
+    let border = raw.find("0 0 0 RG").expect("border");
+    assert!(color < clip && clip < tile && tile < text && tile < border);
+    assert_eq!(raw.matches("1 0 0 rg").count(), 1);
+    assert!(
+        raw.contains("/Im1 Do\nQ\nQ\n"),
+        "clip state must end before foreground"
+    );
+    let matrices = image_matrices(&raw);
+    assert_eq!(matrices.len(), 1);
+    let [tw, _, _, th, x, _] = matrices[0];
+    assert!(
+        (tw - 66.6667).abs() < 0.001 && (th - 40.0).abs() < 0.001,
+        "{matrices:?}"
+    );
+    assert!((x - (-8.3333)).abs() < 0.001, "{matrices:?}");
+
+    let pdf =
+        specimen("background-size: contain; background-position: bottom right; background-repeat: no-repeat");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert_eq!(image_matrices(&raw), vec![[50., 0., 0., 30., 0., 752.]]);
+
+    let pdf =
+        specimen("background-size: 40% 10pt; background-position: -5pt 25%; background-repeat: no-repeat");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert_eq!(image_matrices(&raw), vec![[20., 0., 0., 10., -5., 774.5]]);
+
+    let pdf =
+        specimen("background-size: auto 12pt; background-position: right; background-repeat: no-repeat");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert_eq!(image_matrices(&raw), vec![[20., 0., 0., 12., 30., 766.]]);
+}
+
+#[test]
+fn background_repeat_tiles_share_one_xobject() {
+    for (mode, count) in [("repeat", 12), ("repeat-x", 3), ("repeat-y", 4), ("no-repeat", 1)] {
+        let pdf = specimen(&format!(
+            "background-repeat: {mode}; background-position: 0 0; background-size: 20pt 10pt"
+        ));
+        let raw = String::from_utf8_lossy(&pdf);
+        assert_eq!(image_matrices(&raw).len(), count, "{mode}");
+        assert_eq!(raw.matches("/Subtype /Image").count(), 1, "{mode}");
+        assert_eq!(raw.matches(" re\nW\nn").count(), 1, "{mode}");
+        assert_eq!(PdfFacts::parse(&pdf).text_pages("Header"), vec![1]);
+    }
+}
+
+#[test]
+fn background_shorthand_resets_an_earlier_layer() {
+    let pdf = specimen("background: #fff; background-size: 20pt 10pt");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert!(raw.contains("1 1 1 rg"));
+    assert!(!raw.contains("/Subtype /Image"));
+    assert_eq!(PdfFacts::parse(&pdf).text_pages("Header"), vec![1]);
+}
+
+#[test]
+fn background_layers_follow_block_fragments_and_existing_inline_and_cell_boxes() {
+    let pdf = render(&format!(
+        r#"<style>
+        @page {{ size: letter; margin: 20pt }}
+        .art {{ background: white url('data:image/png;base64,{WIDE_PNG}') no-repeat center / contain }}
+        .new-page {{ page-break-before: always }}
+        </style>
+        <div class="art"><p>First</p><p class="new-page">Second</p></div>
+        <p><span class="art">Inline</span></p>
+        <table><tr><td class="art">Cell</td></tr></table>"#
+    ));
+    let facts = PdfFacts::parse(&pdf);
+    assert_eq!(facts.page_count, 2);
+    assert_eq!(facts.text_pages("First"), vec![1]);
+    for text in ["Second", "Inline", "Cell"] {
+        assert_eq!(facts.text_pages(text), vec![2]);
+    }
+    let raw = String::from_utf8_lossy(&pdf);
+    assert_eq!(raw.matches("/Subtype /Image").count(), 1);
+    assert_eq!(raw.matches("/Im1 Do").count(), 4);
+    assert_eq!(raw.matches(" re\nW\nn").count(), 4);
+}

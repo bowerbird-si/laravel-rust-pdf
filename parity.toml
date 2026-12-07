@@ -29,12 +29,12 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 110
+count = 119
 source = "self"
 
 [parity]
 level = "full"
-verified = 2026-12-06
+verified = 2026-12-07
 
 [[ability]]
 id = "facade"
@@ -354,6 +354,31 @@ core = true
 tests = [
     "conformance/cases/html.json#raster-images",
     "crates/laravel-rust-pdf/tests/conformance.rs::conformance_html_all_14_cases",
+]
+
+[[ability]]
+id = "background-images"
+upstream = "Single CSS background-image URL, shorthand, repeat, position, size, and clipping"
+status = "covered"
+core = false
+tests = [
+    "conformance/cases/background.json#background-issue-9",
+    "conformance/cases/background.json#background-shorthand",
+    "conformance/cases/background.json#background-blocked-remote",
+    "crates/laravel-rust-pdf/tests/conformance.rs::conformance_background_images",
+    "crates/laravel-rust-pdf/tests/background_images.rs::background_size_position_and_clip_use_the_box_geometry",
+    "crates/laravel-rust-pdf/tests/background_images.rs::background_repeat_tiles_share_one_xobject",
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::css_backgrounds_share_resolver_cache_and_resource_limits_with_img",
+]
+
+[[ability]]
+id = "background-tile-quota"
+upstream = "Repeating CSS background images on large boxes"
+status = "diverged"
+core = false
+reason = "Rust skips degenerate tiles and grids above fixed per-fragment and per-document limits to bound PDF size and rendering work."
+tests = [
+    "crates/laravel-rust-pdf/tests/security_and_extensions.rs::css_background_tile_bombs_and_degenerate_sizes_are_bounded",
 ]
 
 [[ability]]

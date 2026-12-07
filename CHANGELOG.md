@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Paint CSS background images in PDF output with repeat, position, and size controls. Background URLs share the image resolver and resource limits with `<img>`.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

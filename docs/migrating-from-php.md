@@ -97,11 +97,12 @@ Instead of publishing `config/dompdf.php` or setting legacy `DOMPDF_*` defines, 
 
 ## Intentional differences from PHP
 
-Every diverged ability is also tracked in [`parity.toml`](../parity.toml) alongside the 110 PHP fixtures.
+Every diverged ability is also tracked in [`parity.toml`](../parity.toml) alongside the 119 PHP fixtures.
 
 - **Encryption (`setEncryption`):** Deferred beyond v0.1. Calling `set_encryption` returns `Err(PdfError::Unsupported(_))` instead of returning an unencrypted PDF silently.
 - **Embedded scripting (`enable_php`, `enable_javascript`):** Setting `enable_php` to `true` returns `PdfError::Unsupported`. `enable_javascript` is accepted as a boolean for config compatibility, but the serializer never emits PDF `/JavaScript` or `/Launch` actions.
 - **Engine escape hatches and PDF/A:** `getDomPDF()`, PHP DOM/canvas/event callbacks, custom PHP `pdf_backend` classes, and PDF/A conformance mode are not exposed. The engine produces standard ISO 32000-1 PDF 1.7.
+- **Background tiling:** Rust skips degenerate or oversized tile grids. Use a larger `background-size` or `no-repeat`, and see the [resource quotas](security.md#resource-quotas-resourcelimits).
 - **Stricter local `chroot` default:** An empty `chroot` denies every local read (`load_file`, external CSS, images, and `@font-face`). Configure `PDF_CHROOT` explicitly; see [Security and resource limits](security.md#local-filesystem-confinement-chroot).
 - **Offline built-in resolver for remote HTTP(S):** Enabling `enable_remote` does not make the built-in resolver open outbound connections. Supply a custom `ResourceResolver` backed by `validate_remote_url_with_addresses` with a non-empty `allowed_remote_hosts` list, pinned public socket addresses, and timeout/redirect/byte limits.
 - **Filename control characters:** `download` and `stream` reject control characters such as `\r`, `\n`, and `\0` with `PdfError::InvalidFilename` rather than percent-encoding them.

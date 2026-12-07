@@ -1,0 +1,305 @@
+{
+    "group": "background",
+    "cases": [
+        {
+            "id": "background-issue-9",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<!doctype html><html><head><style>.banner { width: 200px; height: 80px; background-image: url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=\"); background-repeat: no-repeat; background-size: cover; }</style></head><body><div class=\"banner\">Header</div></body></html>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-data-cover",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII='); color: red; background-repeat: no-repeat; background-size: cover\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-shorthand",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background: #fff url(image.png) no-repeat center / 24pt 12pt\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true,
+                "assets": {
+                    "image.png": "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII="
+                }
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-contain",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII='); background-repeat: no-repeat; background-position: right bottom; background-size: contain\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-repeat",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII='); background-size: 15pt 10pt\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-repeat-x",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII='); background-repeat: repeat-x; background-size: 15pt 10pt\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-repeat-y",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII='); background-repeat: repeat-y; background-size: 15pt 10pt\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 1
+                }
+            }
+        },
+        {
+            "id": "background-reset",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII='); background: #fff\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 0
+                }
+            }
+        },
+        {
+            "id": "background-blocked-remote",
+            "ability": "background-images",
+            "op": "render",
+            "input": {
+                "html": "<div style=\"width: 90pt; height: 45pt; background-image: url(https://example.invalid/background.png)\">Header</div>",
+                "text_probes": [
+                    "Header"
+                ],
+                "inspect_images": true
+            },
+            "php": {
+                "pdf": {
+                    "header_valid": true,
+                    "pdf_version": "1.7",
+                    "page_count": 1,
+                    "media_boxes_pt": [
+                        [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ]
+                    ],
+                    "text_pages": {
+                        "Header": [
+                            1
+                        ]
+                    },
+                    "image_count": 0
+                }
+            }
+        }
+    ]
+}

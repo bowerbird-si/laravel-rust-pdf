@@ -125,6 +125,16 @@ limits.max_asset_requests = 16;
 limits.max_output_bytes = 8 * 1024 * 1024;
 ```
 
+CSS `background-image` and `background: url(...)` use the same resource
+resolver, remote permissions, chroot, and image limits as `<img>`. A missing,
+blocked, or corrupt background leaves the background color and foreground
+content intact and records a resource diagnostic.
+
+A background image is skipped when either tile dimension is less than 0.01 pt
+or when the entire grid would exceed 4,096 tiles per box fragment or 16,384
+tiles across the document. Draw-operation limits still apply to tiles that
+are painted, including the path operations in every SVG tile.
+
 ## Diagnostics and strict warning mode
 
 Recoverable issues during rendering (missing or denied optional images/stylesheets, missing font glyphs, unreadable or restricted font OS/2 tables, unsupported CSS/SVG hints) are recorded as `Diagnostic` entries (`DiagnosticKind::Resource`, `DiagnosticKind::MissingGlyph`, `DiagnosticKind::Layout`, `DiagnosticKind::Font`).

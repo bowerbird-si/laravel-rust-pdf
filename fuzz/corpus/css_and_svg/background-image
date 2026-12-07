@@ -1,0 +1,2 @@
+p.lead { background-image: URL('data:image/svg+xml,%3Csvg%20width=%228%22%20height=%228%22/%3E'); background-size: 15% auto; background-position: bottom right; background-repeat: repeat-x; }
+p { background: white url('escaped\)path.png') no-repeat center / cover; }

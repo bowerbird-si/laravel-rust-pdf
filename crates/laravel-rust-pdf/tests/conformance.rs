@@ -74,11 +74,11 @@ fn parse_expected_boxes(php_pdf: &Value) -> Vec<[f64; 4]> {
 }
 
 #[test]
-fn manifest_matches_110_cases() {
+fn manifest_matches_119_cases() {
     let raw = fs::read_to_string(fixtures_dir().join("manifest.json")).expect("manifest");
     let manifest: Value = serde_json::from_str(&raw).expect("valid manifest");
     let expected_total = manifest["case_count"].as_u64().expect("case_count") as usize;
-    assert_eq!(expected_total, 110);
+    assert_eq!(expected_total, 119);
 
     let mut actual_total = 0usize;
     for file in manifest["files"].as_array().expect("files") {
@@ -695,6 +695,40 @@ fn conformance_html_all_14_cases() {
                 facts.page_rgb_colors
             );
         }
+    }
+}
+
+#[test]
+fn conformance_background_images() {
+    let group = load_fixture_group("background.json");
+    assert_eq!(group.group, "background");
+    assert_eq!(group.cases.len(), 9);
+    for case in &group.cases {
+        let mut pdf = Pdf::load_html(case.input["html"].as_str().expect("html"));
+        if let Some(assets) = case.input["assets"].as_object() {
+            let mut resolver = MemoryResourceResolver::new();
+            for (name, b64) in assets {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64.as_str().expect("base64"))
+                    .expect("asset PNG");
+                resolver.insert(name.clone(), bytes);
+            }
+            pdf.set_resolver(Arc::new(resolver));
+        }
+
+        let facts = PdfFacts::parse(&pdf.output().expect("render background fixture"));
+        let oracle = &case.php["pdf"];
+        assert_facts_against_php(&facts, oracle, &case.id);
+        // Dompdf can precompose a repeating layer into one image. Our stream
+        // places tiles separately, so compare whether the layer painted.
+        let php_painted = oracle["image_count"].as_u64().expect("PHP image count") > 0;
+        assert_eq!(facts.image_count > 0, php_painted, "case {}", case.id);
+        assert_eq!(
+            php_painted,
+            !matches!(case.id.as_str(), "background-reset" | "background-blocked-remote"),
+            "oracle must exercise the intended behavior for {}",
+            case.id
+        );
     }
 }
 

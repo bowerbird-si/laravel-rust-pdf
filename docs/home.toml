@@ -2,7 +2,7 @@
 # docs/index.md. Keep the claims in step with the README; every example here is checked against it.
 
 tagline = "Render HTML5 and CSS to PDF 1.7 in Laravel for Rust, with parity for barryvdh/laravel-dompdf."
-lead = "An independent pure-Rust MIT HTML5, CSS Paged Media, and SVG to PDF 1.7 engine matching barryvdh/laravel-dompdf v3.1.2 across 110 PHP fixtures. Render Laravel views, save to storage disks, return safe HTTP responses, or embed the framework-free core crate directly."
+lead = "An independent pure-Rust MIT HTML5, CSS Paged Media, and SVG to PDF 1.7 engine matching barryvdh/laravel-dompdf v3.1.2 across 119 PHP fixtures. Render Laravel views, save to storage disks, return safe HTTP responses, or embed the framework-free core crate directly."
 install = "cargo add laravel-rust-pdf"
 
 [[feature]]

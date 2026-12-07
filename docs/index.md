@@ -1,6 +1,6 @@
 # laravel-rust-pdf
 
-Render HTML5, CSS Paged Media, and SVG into PDF 1.7 in Laravel for Rust, matching `barryvdh/laravel-dompdf` v3.1.2 across 110 PHP fixtures.
+Render HTML5, CSS Paged Media, and SVG into PDF 1.7 in Laravel for Rust, matching `barryvdh/laravel-dompdf` v3.1.2 across 119 PHP fixtures.
 
 `laravel-rust-pdf-core` is an independent pure-Rust MIT renderer with no Laravel or browser dependency. `laravel-rust-pdf` wraps it with service provider registration, typed configuration, view rendering, storage disk saving, and HTTP download and stream responses.
 

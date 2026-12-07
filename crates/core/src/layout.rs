@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::css::{
-    Color, ComputedStyle, Display, EffectivePageStyle, Length, ListStyleType, MarginBoxPosition,
-    MarginContentToken, PageBreak, SelectorWork, Stylesheet, TextAlign, WhiteSpace,
+    Background, BackgroundImage, BackgroundRepeat, BackgroundSize, Color, ComputedStyle, Display,
+    EffectivePageStyle, Length, ListStyleType, MarginBoxPosition, MarginContentToken, PageBreak,
+    SelectorWork, Stylesheet, TextAlign, WhiteSpace,
 };
 use crate::error::{Diagnostic, DiagnosticKind, PdfError, Result};
 use crate::fonts::{FontId, FontRegistry, char_to_winansi};
@@ -79,6 +80,9 @@ pub(crate) enum PaintOp {
     Image(ImageOp),
     Svg(SvgOp),
     Text(TextOp),
+    Background(Vec<PaintOp>),
+    Clip([f64; 4]),
+    EndClip,
 }
 
 /// Link annotation rectangle in top-down page coordinates.
@@ -152,7 +156,7 @@ pub(crate) fn layout_document(
         stylesheet: inputs.stylesheet,
         api_rect: inputs.api_rect,
         options: inputs.options,
-        base: inputs.base,
+        base: Arc::new(inputs.base.clone()),
         resolver: inputs.resolver,
         fonts: &mut fonts,
         budget: &mut budget,
@@ -160,7 +164,8 @@ pub(crate) fn layout_document(
         pages: Vec::new(),
         images: Vec::new(),
         image_cache: BTreeMap::new(),
-        svg_cache: BTreeMap::new(),
+        stylesheet_images: BTreeMap::new(),
+        background_tiles: 0,
         anchors: BTreeMap::new(),
         outlines: Vec::new(),
         cur_page: 0,
@@ -196,8 +201,23 @@ pub(crate) fn layout_document(
             - body_style.padding.left
             - body_style.padding.right)
             .max(1.0);
-        engine.cur_y += body_style.margin.top + body_style.padding.top;
+        engine.cur_y += body_style.margin.top;
+        let y = engine.cur_y;
+        let layer = engine.reserve_background(&body_style.background);
+        engine.cur_y += body_style.padding.top;
         engine.layout_children(body_id, &body_style, content_x, content_w, None)?;
+        if let Some(idx) = layer {
+            engine.finish_background(
+                (0, idx),
+                [
+                    content_x - body_style.padding.left,
+                    y,
+                    content_w + body_style.padding.left + body_style.padding.right,
+                ],
+                &body_style,
+                body_style.padding.bottom,
+            )?;
+        }
     }
 
     engine.render_margin_boxes()?;
@@ -243,6 +263,7 @@ enum InlineItem {
         font_size: f64,
         color: Color,
         background: Color,
+        background_image: Option<Arc<Background>>,
         underline: bool,
         line_through: bool,
         white_space: WhiteSpace,
@@ -271,15 +292,16 @@ struct LayoutEngine<'a> {
     stylesheet: &'a Stylesheet,
     api_rect: PaperRect,
     options: &'a EngineOptions,
-    base: &'a BaseContext,
+    base: Arc<BaseContext>,
     resolver: &'a dyn ResourceResolver,
     fonts: &'a mut FontRegistry,
     budget: &'a mut ResourceBudget,
     diagnostics: &'a mut Vec<Diagnostic>,
     pages: Vec<LaidOutPage>,
     images: Vec<DecodedImage>,
-    image_cache: BTreeMap<String, Option<usize>>,
-    svg_cache: BTreeMap<String, Option<Arc<ParsedSvg>>>,
+    image_cache: BTreeMap<String, Vec<CachedImage>>,
+    stylesheet_images: BTreeMap<usize, (Arc<str>, Option<LoadedImage>)>,
+    background_tiles: usize,
     anchors: BTreeMap<String, (usize, f64)>,
     outlines: Vec<OutlineEntry>,
     cur_page: usize,
@@ -291,6 +313,24 @@ struct LayoutEngine<'a> {
     draw_ops: usize,
     draw_text_bytes: usize,
 }
+
+#[derive(Clone)]
+enum LoadedImage {
+    Raster(usize),
+    Svg(Arc<ParsedSvg>),
+}
+
+struct CachedImage {
+    base: Arc<BaseContext>,
+    image: Option<LoadedImage>,
+}
+
+const MAX_BACKGROUND_TILES_PER_BOX: usize = 4096;
+const MAX_BACKGROUND_TILES_PER_DOCUMENT: usize = 16384;
+// Avoid effectively zero PDF transforms and unbounded fractional tile grids.
+const MIN_BACKGROUND_TILE_PT: f64 = 0.01;
+// Keep authored coordinates and downstream PDF transforms in representable range.
+const MAX_BACKGROUND_GEOMETRY_PT: f64 = 1e9;
 
 impl LayoutEngine<'_> {
     fn compute_style(&self, node: NodeId, parent: &ComputedStyle) -> Result<ComputedStyle> {
@@ -409,8 +449,8 @@ impl LayoutEngine<'_> {
         Ok(())
     }
 
-    fn push_op(&mut self, op: PaintOp) -> Result<()> {
-        let cost = match &op {
+    fn paint_cost(&mut self, op: &PaintOp) -> Result<usize> {
+        Ok(match op {
             PaintOp::Svg(svg) => 1usize
                 .saturating_add(svg.svg.commands.len())
                 .saturating_add(svg.svg.path_ops),
@@ -419,7 +459,11 @@ impl LayoutEngine<'_> {
                 1 + usize::from(text.underline) + usize::from(text.line_through)
             }
             _ => 1,
-        };
+        })
+    }
+
+    fn push_op(&mut self, op: PaintOp) -> Result<()> {
+        let cost = self.paint_cost(&op)?;
         self.charge_draw_ops(cost)?;
         self.pages[self.cur_page].ops.push(op);
         self.page_has_content = true;
@@ -553,7 +597,12 @@ impl LayoutEngine<'_> {
         }
 
         if style.display == Display::Table {
+            let start = (self.cur_page, self.cur_y);
+            let layer = self.reserve_background(&style.background);
             self.layout_table(node_id, style, block_x, box_w)?;
+            if let Some(idx) = layer {
+                self.finish_background((start.0, idx), [block_x, start.1, box_w], style, 0.0)?;
+            }
             self.cur_y += style.margin.bottom;
             if style.page_break_after == PageBreak::Always {
                 self.pending_break_after = true;
@@ -588,7 +637,7 @@ impl LayoutEngine<'_> {
 
         let start_page = self.cur_page;
         let start_y = self.cur_y;
-        let bg_op_idx = if style.background_color.is_visible() {
+        let bg_op_idx = if style.background.image.is_none() && style.background_color.is_visible() {
             self.charge_draw_ops(1)?;
             let idx = self.pages[start_page].ops.len();
             self.pages[start_page].ops.push(PaintOp::Rect(RectOp {
@@ -603,6 +652,8 @@ impl LayoutEngine<'_> {
         } else {
             None
         };
+
+        let image_op_idx = self.reserve_background(&style.background);
 
         let inner_x = block_x + style.border_left.width + style.padding.left;
         let inner_w = (box_w
@@ -681,6 +732,10 @@ impl LayoutEngine<'_> {
             self.draw_box_borders(block_x, start_y, box_w, total_h, style)?;
         }
 
+        if let Some(idx) = image_op_idx {
+            self.finish_background((start_page, idx), [block_x, start_y, box_w], style, 0.0)?;
+        }
+
         self.cur_y += style.margin.bottom;
 
         if style.page_break_after == PageBreak::Always {
@@ -714,6 +769,7 @@ impl LayoutEngine<'_> {
                 font_size: style.font_size,
                 color: style.color,
                 background: Color::TRANSPARENT,
+                background_image: None,
                 underline: false,
                 line_through: false,
                 white_space: WhiteSpace::Pre,
@@ -828,139 +884,259 @@ impl LayoutEngine<'_> {
             return Ok(());
         }
 
-        // Check SVG cache first
-        if let Some(cached_svg) = self.svg_cache.get(src).cloned() {
-            if let Some(svg) = cached_svg {
-                let (w, h) = resolve_replaced_size(
-                    svg.width_pt,
-                    svg.height_pt,
-                    style.width,
-                    style.height,
-                    self.page_content_width(),
-                );
-                out.push(InlineItem::Svg { svg, w, h, link });
-            }
-            return Ok(());
-        }
-
-        // Check raster image cache
-        if let Some(cached_idx) = self.image_cache.get(src).copied() {
-            if let Some(image_index) = cached_idx {
-                let img = &self.images[image_index];
-                let px_to_pt = 72.0 / self.options.dpi.max(1.0);
-                let (w, h) = resolve_replaced_size(
-                    f64::from(img.width) * px_to_pt,
-                    f64::from(img.height) * px_to_pt,
-                    style.width,
-                    style.height,
-                    self.page_content_width(),
-                );
-                out.push(InlineItem::Image {
+        let base = Arc::clone(&self.base);
+        if let Some(image) = self.load_image(src, &base)? {
+            let [intrinsic_w, intrinsic_h] = self.image_dimensions(&image);
+            let (w, h) = resolve_replaced_size(
+                intrinsic_w,
+                intrinsic_h,
+                style.width,
+                style.height,
+                self.page_content_width(),
+            );
+            out.push(match image {
+                LoadedImage::Raster(image_index) => InlineItem::Image {
                     image_index,
                     w,
                     h,
                     link,
-                });
+                },
+                LoadedImage::Svg(svg) => InlineItem::Svg { svg, w, h, link },
+            });
+        } else if let Some(alt) = self.dom.attr(node_id, "alt")
+            && !alt.trim().is_empty()
+        {
+            self.push_text_inline(alt, style, link, out);
+        }
+        Ok(())
+    }
+
+    fn image_dimensions(&self, image: &LoadedImage) -> [f64; 2] {
+        match image {
+            LoadedImage::Raster(index) => {
+                let image = &self.images[*index];
+                let px_to_pt = 72.0 / self.options.dpi.max(1.0);
+                [
+                    f64::from(image.width) * px_to_pt,
+                    f64::from(image.height) * px_to_pt,
+                ]
             }
-            return Ok(());
+            LoadedImage::Svg(svg) => [svg.width_pt, svg.height_pt],
+        }
+    }
+
+    /// The one resolve/decode/cache path for replaced images and CSS backgrounds.
+    fn load_image(&mut self, src: &str, base: &Arc<BaseContext>) -> Result<Option<LoadedImage>> {
+        let src = src.trim();
+        if src.is_empty() {
+            return Ok(None);
+        }
+        if let Some(entry) = self
+            .image_cache
+            .get(src)
+            .and_then(|entries| entries.iter().find(|entry| &entry.base == base))
+        {
+            return Ok(entry.image.clone());
         }
 
-        // Charge request budget — propagate LimitExceeded immediately
         self.budget.charge_request()?;
-
-        let resolved = match self.resolver.resolve(src, self.base, self.options) {
-            Ok(r) => r,
-            Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
-            Err(err) => {
+        let image = match self.decode_image(src, base) {
+            Ok(image) => Some(image),
+            Err(error @ PdfError::LimitExceeded(_)) => return Err(error),
+            Err(error) => {
                 self.diagnostics.push(Diagnostic::new(
                     DiagnosticKind::Resource,
-                    format!("failed to load image {src:?}: {err}"),
+                    format!("failed to load image {src:?}: {error}"),
                 ));
-                self.image_cache.insert(src.to_owned(), None);
-                if let Some(alt) = self.dom.attr(node_id, "alt")
-                    && !alt.trim().is_empty()
-                {
-                    self.push_text_inline(alt, style, link, out);
-                }
-                return Ok(());
+                None
             }
         };
+        self.image_cache
+            .entry(src.to_owned())
+            .or_default()
+            .push(CachedImage {
+                base: Arc::clone(base),
+                image: image.clone(),
+            });
+        Ok(image)
+    }
 
+    fn load_background_image(&mut self, source: &BackgroundImage) -> Result<Option<LoadedImage>> {
+        let Some(base) = &source.base else {
+            return self.load_image(&source.src, &Arc::clone(&self.base));
+        };
+        // A winning stylesheet declaration can match many nodes. Avoid
+        // comparing a potentially large data URL on every match. Keep the Arc
+        // in the entry so its address cannot be recycled during layout.
+        let key = Arc::as_ptr(&source.src).cast::<u8>() as usize;
+        if let Some((_, image)) = self.stylesheet_images.get(&key) {
+            return Ok(image.clone());
+        }
+        let image = self.load_image(&source.src, base)?;
+        self.stylesheet_images
+            .insert(key, (Arc::clone(&source.src), image.clone()));
+        Ok(image)
+    }
+
+    fn decode_image(&mut self, src: &str, base: &BaseContext) -> Result<LoadedImage> {
+        let resolved = self.resolver.resolve(src, base, self.options)?;
         self.budget.check_asset_size(resolved.bytes.len())?;
-
         let is_svg = resolved.mime_type.as_deref().is_some_and(|m| m.contains("svg"))
             || src
                 .split(['?', '#'])
                 .next()
                 .is_some_and(|p| p.to_ascii_lowercase().ends_with(".svg"))
             || looks_like_svg(&resolved.bytes);
-
         if is_svg {
-            match parse_svg(&resolved.bytes, self.options.dpi, &self.options.limits) {
-                Ok(svg) => {
-                    let svg = Arc::new(svg);
-                    let (w, h) = resolve_replaced_size(
-                        svg.width_pt,
-                        svg.height_pt,
-                        style.width,
-                        style.height,
-                        self.page_content_width(),
-                    );
-                    self.svg_cache.insert(src.to_owned(), Some(svg.clone()));
-                    out.push(InlineItem::Svg { svg, w, h, link });
-                }
-                Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
-                Err(err) => {
-                    self.diagnostics.push(Diagnostic::new(
-                        DiagnosticKind::Resource,
-                        format!("failed to parse SVG {src:?}: {err}"),
-                    ));
-                    self.svg_cache.insert(src.to_owned(), None);
-                    if let Some(alt) = self.dom.attr(node_id, "alt")
-                        && !alt.trim().is_empty()
-                    {
-                        self.push_text_inline(alt, style, link, out);
-                    }
-                }
-            }
-            return Ok(());
+            let svg = parse_svg(&resolved.bytes, self.options.dpi, &self.options.limits)?;
+            return Ok(LoadedImage::Svg(Arc::new(svg)));
         }
+        let decoded = decode_raster_image(&resolved.bytes, self.budget)?;
+        let index = self.images.len();
+        self.images.push(decoded);
+        Ok(LoadedImage::Raster(index))
+    }
 
-        match decode_raster_image(&resolved.bytes, self.budget) {
-            Ok(decoded) => {
-                let px_to_pt = 72.0 / self.options.dpi.max(1.0);
-                let (w, h) = resolve_replaced_size(
-                    f64::from(decoded.width) * px_to_pt,
-                    f64::from(decoded.height) * px_to_pt,
-                    style.width,
-                    style.height,
-                    self.page_content_width(),
-                );
-                let idx = self.images.len();
-                self.images.push(decoded);
-                self.image_cache.insert(src.to_owned(), Some(idx));
-                out.push(InlineItem::Image {
-                    image_index: idx,
-                    w,
-                    h,
-                    link,
-                });
+    fn reserve_background(&mut self, background: &Background) -> Option<usize> {
+        background.image.as_ref()?;
+        let ops = &mut self.pages[self.cur_page].ops;
+        let index = ops.len();
+        ops.push(PaintOp::Background(Vec::new()));
+        Some(index)
+    }
+
+    fn finish_background(
+        &mut self,
+        (first, index): (usize, usize),
+        [x, start_y, w]: [f64; 3],
+        style: &ComputedStyle,
+        extra_height: f64,
+    ) -> Result<()> {
+        for page in first..=self.cur_page {
+            let page_style = &self.pages[page].style;
+            let y = if page == first {
+                start_y
+            } else {
+                page_style.margin.top
+            };
+            let bottom = if page == self.cur_page {
+                self.cur_y + extra_height
+            } else {
+                page_style.media_box.height() - page_style.margin.bottom
+            };
+            let mut border = background_border(style);
+            if page != first {
+                border[1] = 0.0;
             }
-            Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
-            Err(err) => {
-                self.diagnostics.push(Diagnostic::new(
-                    DiagnosticKind::Resource,
-                    format!("failed to decode image {src:?}: {err}"),
-                ));
-                self.image_cache.insert(src.to_owned(), None);
-                if let Some(alt) = self.dom.attr(node_id, "alt")
-                    && !alt.trim().is_empty()
-                {
-                    self.push_text_inline(alt, style, link, out);
-                }
+            if page != self.cur_page {
+                border[3] = 0.0;
+            }
+            let h = bottom - y;
+            let rect = [x, y, w, h];
+            let mut ops = self.background_ops(&style.background, rect, border)?;
+            if style.background_color.is_visible() && valid_background_box(rect) {
+                self.charge_draw_ops(1)?;
+                ops.insert(
+                    0,
+                    PaintOp::Rect(RectOp {
+                        x,
+                        y,
+                        w,
+                        h,
+                        color: style.background_color,
+                    }),
+                );
+            }
+            if page == first {
+                self.pages[page].ops[index] = PaintOp::Background(ops);
+            } else if !ops.is_empty() {
+                self.pages[page].ops.insert(0, PaintOp::Background(ops));
             }
         }
         Ok(())
+    }
+
+    fn background_ops(
+        &mut self,
+        background: &Background,
+        rect: [f64; 4],
+        border: [f64; 4],
+    ) -> Result<Vec<PaintOp>> {
+        let [x, y, w, h] = rect;
+        let [l, t, r, b] = border;
+        let [origin_w, origin_h] = [w - l - r, h - t - b];
+        let Some(image) = &background.image else {
+            return Ok(Vec::new());
+        };
+        if !valid_background_box(rect)
+            || !border.iter().all(|n| n.abs() <= MAX_BACKGROUND_GEOMETRY_PT)
+            || origin_w <= 0.0
+            || origin_h <= 0.0
+        {
+            return Ok(Vec::new());
+        }
+        let Some(image) = self.load_background_image(image)? else {
+            return Ok(Vec::new());
+        };
+        let [iw, ih] = self.image_dimensions(&image);
+        let [tw, th] = background_tile_size(background.size, [iw, ih], [origin_w, origin_h]);
+        if ![tw, th]
+            .iter()
+            .all(|n| *n >= MIN_BACKGROUND_TILE_PT && *n <= MAX_BACKGROUND_GEOMETRY_PT)
+        {
+            return Ok(Vec::new());
+        }
+        let [px, py] = background.position;
+        let (repeat_x, repeat_y) = match background.repeat {
+            BackgroundRepeat::Both => (true, true),
+            BackgroundRepeat::X => (true, false),
+            BackgroundRepeat::Y => (false, true),
+            BackgroundRepeat::Neither => (false, false),
+        };
+        let (left, cols) = background_axis(l + resolve_background_length(px, origin_w - tw), w, tw, repeat_x);
+        let (top, rows) = background_axis(t + resolve_background_length(py, origin_h - th), h, th, repeat_y);
+        let count = cols.saturating_mul(rows);
+        if count == 0
+            || count > MAX_BACKGROUND_TILES_PER_BOX
+            || count > MAX_BACKGROUND_TILES_PER_DOCUMENT - self.background_tiles
+        {
+            return Ok(Vec::new());
+        }
+
+        let tile_cost = match &image {
+            LoadedImage::Raster(_) => 1,
+            LoadedImage::Svg(svg) => 1usize
+                .saturating_add(svg.commands.len())
+                .saturating_add(svg.path_ops),
+        };
+        self.charge_draw_ops(count.saturating_mul(tile_cost).saturating_add(2))?;
+        self.background_tiles += count;
+        let mut ops = Vec::with_capacity(count + 2);
+        ops.push(PaintOp::Clip(rect));
+        for row in 0..rows {
+            for col in 0..cols {
+                let x = x + left + col as f64 * tw;
+                let y = y + top + row as f64 * th;
+                ops.push(match &image {
+                    LoadedImage::Raster(image_index) => PaintOp::Image(ImageOp {
+                        image_index: *image_index,
+                        x,
+                        y,
+                        w: tw,
+                        h: th,
+                    }),
+                    LoadedImage::Svg(svg) => PaintOp::Svg(SvgOp {
+                        svg: Arc::clone(svg),
+                        x,
+                        y,
+                        w: tw,
+                        h: th,
+                    }),
+                });
+            }
+        }
+        ops.push(PaintOp::EndClip);
+        Ok(ops)
     }
 
     fn collect_inline_svg(
@@ -1008,6 +1184,14 @@ impl LayoutEngine<'_> {
             &self.options.default_font,
         );
         let line_height = style.effective_line_height(self.options.font_height_ratio);
+        let background_image = (!is_block_level(style.display) && style.background.image.is_some())
+            .then(|| Arc::clone(&style.background));
+
+        let background_color = if is_block_level(style.display) && style.background.image.is_some() {
+            Color::TRANSPARENT
+        } else {
+            style.background_color
+        };
 
         // If using Base 14 and some characters are outside WinAnsi, split and use embedded Unicode fallback when available
         if matches!(primary, FontId::Base14(_))
@@ -1031,7 +1215,8 @@ impl LayoutEngine<'_> {
                         font: seg_font,
                         font_size: style.font_size,
                         color: style.color,
-                        background: style.background_color,
+                        background: background_color,
+                        background_image: background_image.clone(),
                         underline: style.underline,
                         line_through: style.line_through,
                         white_space: style.white_space,
@@ -1048,7 +1233,8 @@ impl LayoutEngine<'_> {
                     font: seg_font,
                     font_size: style.font_size,
                     color: style.color,
-                    background: style.background_color,
+                    background: background_color,
+                    background_image: background_image.clone(),
                     underline: style.underline,
                     line_through: style.line_through,
                     white_space: style.white_space,
@@ -1064,7 +1250,8 @@ impl LayoutEngine<'_> {
             font: primary,
             font_size: style.font_size,
             color: style.color,
-            background: style.background_color,
+            background: background_color,
+            background_image: background_image.clone(),
             underline: style.underline,
             line_through: style.line_through,
             white_space: style.white_space,
@@ -1116,6 +1303,7 @@ impl LayoutEngine<'_> {
                     font_size,
                     color,
                     background,
+                    background_image,
                     underline,
                     line_through,
                     width,
@@ -1129,6 +1317,13 @@ impl LayoutEngine<'_> {
                             h: line_h,
                             color: background,
                         }))?;
+                    }
+                    if let Some(background) = background_image {
+                        let ops =
+                            self.background_ops(&background, [pen_x, line_top, width, line_h], [0.0; 4])?;
+                        if !ops.is_empty() {
+                            self.push_op(PaintOp::Background(ops))?;
+                        }
                     }
                     self.push_op(PaintOp::Text(TextOp {
                         x: pen_x,
@@ -1280,6 +1475,7 @@ impl LayoutEngine<'_> {
                     font_size,
                     color,
                     background,
+                    background_image,
                     underline,
                     line_through,
                     white_space,
@@ -1312,6 +1508,7 @@ impl LayoutEngine<'_> {
                                         font_size: *font_size,
                                         color: *color,
                                         background: *background,
+                                        background_image: background_image.clone(),
                                         underline: *underline,
                                         line_through: *line_through,
                                         width: w,
@@ -1344,6 +1541,7 @@ impl LayoutEngine<'_> {
                                     font_size: pfs,
                                     color: pc,
                                     background: pbg,
+                                    background_image: pimage,
                                     underline: pu,
                                     line_through: plt,
                                     width: pw,
@@ -1353,6 +1551,7 @@ impl LayoutEngine<'_> {
                                     && (*pfs - *font_size).abs() < 1e-4
                                     && *pc == *color
                                     && *pbg == *background
+                                    && same_background(pimage.as_ref(), background_image.as_ref())
                                     && *pu == *underline
                                     && *plt == *line_through
                                     && *pl == *link
@@ -1371,6 +1570,7 @@ impl LayoutEngine<'_> {
                                         font_size: *font_size,
                                         color: *color,
                                         background: *background,
+                                        background_image: background_image.clone(),
                                         underline: *underline,
                                         line_through: *line_through,
                                         width: w,
@@ -1695,6 +1895,25 @@ impl LayoutEngine<'_> {
         let row_h = self.measure_table_row(row_id, row_style, col_widths, border_collapse)?;
         let row_y = self.cur_y;
         let row_page = self.cur_page;
+        if row_style.background.image.is_some() {
+            if row_style.background_color.is_visible() {
+                self.push_op(PaintOp::Rect(RectOp {
+                    x: table_x,
+                    y: row_y,
+                    w: col_widths.iter().sum(),
+                    h: row_h,
+                    color: row_style.background_color,
+                }))?;
+            }
+            let ops = self.background_ops(
+                &row_style.background,
+                [table_x, row_y, col_widths.iter().sum(), row_h],
+                [0.0; 4],
+            )?;
+            if !ops.is_empty() {
+                self.push_op(PaintOp::Background(ops))?;
+            }
+        }
         let mut cell_x = table_x;
         let mut col_idx = 0usize;
 
@@ -1721,7 +1940,8 @@ impl LayoutEngine<'_> {
                 .max(1.0);
             col_idx += colspan;
 
-            let bg = if cstyle.background_color.is_visible() {
+            self.cur_page = row_page;
+            let bg = if cstyle.background_color.is_visible() || row_style.background.image.is_some() {
                 cstyle.background_color
             } else {
                 row_style.background_color
@@ -1734,6 +1954,14 @@ impl LayoutEngine<'_> {
                     h: row_h,
                     color: bg,
                 }))?;
+            }
+            let ops = self.background_ops(
+                &cstyle.background,
+                [cell_x, row_y, cell_w, row_h],
+                background_border(&cstyle),
+            )?;
+            if !ops.is_empty() {
+                self.push_op(PaintOp::Background(ops))?;
             }
             self.draw_box_borders(cell_x, row_y, cell_w, row_h, &cstyle)?;
 
@@ -1882,6 +2110,7 @@ enum PlacedInline {
         font_size: f64,
         color: Color,
         background: Color,
+        background_image: Option<Arc<Background>>,
         underline: bool,
         line_through: bool,
         width: f64,
@@ -1913,6 +2142,77 @@ fn is_block_level(display: Display) -> bool {
             | Display::TableRow
             | Display::TableCell
     )
+}
+
+fn same_background(a: Option<&Arc<Background>>, b: Option<&Arc<Background>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+fn valid_background_box(rect: [f64; 4]) -> bool {
+    rect.iter().all(|n| n.abs() <= MAX_BACKGROUND_GEOMETRY_PT) && rect[2] > 0.0 && rect[3] > 0.0
+}
+
+fn background_border(style: &ComputedStyle) -> [f64; 4] {
+    [
+        style.border_left.width,
+        style.border_top.width,
+        style.border_right.width,
+        style.border_bottom.width,
+    ]
+}
+
+fn resolve_background_length(length: Length, available: f64) -> f64 {
+    match length {
+        Length::Auto => 0.0,
+        Length::Pt(n) => n,
+        Length::Percent(n) => (n / 100.0) * available,
+    }
+}
+
+fn background_tile_size(size: BackgroundSize, [iw, ih]: [f64; 2], [w, h]: [f64; 2]) -> [f64; 2] {
+    if iw <= 0.0 || ih <= 0.0 {
+        return [0.0; 2];
+    }
+    match size {
+        BackgroundSize::Cover => {
+            let scale = (w / iw).max(h / ih);
+            [iw * scale, ih * scale]
+        }
+        BackgroundSize::Contain => {
+            let scale = (w / iw).min(h / ih);
+            [iw * scale, ih * scale]
+        }
+        BackgroundSize::Explicit([Length::Auto, Length::Auto]) => [iw, ih],
+        BackgroundSize::Explicit([Length::Auto, height]) => {
+            let th = resolve_background_length(height, h);
+            [th * (iw / ih), th]
+        }
+        BackgroundSize::Explicit([width, Length::Auto]) => {
+            let tw = resolve_background_length(width, w);
+            [tw, tw * (ih / iw)]
+        }
+        BackgroundSize::Explicit([width, height]) => [
+            resolve_background_length(width, w),
+            resolve_background_length(height, h),
+        ],
+    }
+}
+
+fn background_axis(offset: f64, extent: f64, step: f64, repeat: bool) -> (f64, usize) {
+    if !offset.is_finite() {
+        return (0.0, 0);
+    }
+    if repeat {
+        let first = -(-offset).rem_euclid(step);
+        // Float-to-integer saturation preserves the over-budget result.
+        (first, ((extent - first) / step).ceil() as usize)
+    } else {
+        (offset, usize::from(offset < extent && offset + step > 0.0))
+    }
 }
 
 fn resolve_width(length: Length, avail: f64) -> f64 {

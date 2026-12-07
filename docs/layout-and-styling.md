@@ -129,6 +129,38 @@ Eligible faces are embedded as PDF Type0 / CIDFontType2 fonts with `/ToUnicode` 
 - **Vector SVG:** Both `<img src="chart.svg">` and inline `<svg width="..." height="..." viewBox="...">` (an extension over PHP) render basic SVG 1.1 groups, paths, rectangles, circles, ellipses, lines, polylines, polygons, transforms, fills, and strokes using PDF vector primitives. `<script>`, `<foreignObject>`, DTD entities, animations, filters, and external references are ignored or rejected. Repeated placements of the same external SVG share one parsed command tree.
 - **Links:** Internal `<a href="#section-id">` links emit PDF page destinations targeting the element's laid-out page and coordinates (unresolved fragments stay inert). External `http://`, `https://`, and email links emit PDF URI link annotations without fetching the target URL. `javascript:` links and `/Launch` actions are never emitted.
 
+### Background images
+
+Use one `url(...)` layer on a box. A banner can combine a local PNG, a fallback color, and a centered image:
+
+```html
+<div style="height: 80pt; background: #e8eff5 url(banner.png) no-repeat center / cover">
+  Header
+</div>
+```
+
+Set `background-image`, `background-color`, `background-repeat`,
+`background-position`, and `background-size` separately when you want to override
+just one value. A valid shorthand resets omitted values to their defaults
+(`none`, transparent, `repeat`, `0% 0%`, and `auto auto`, respectively).
+
+- Repeat modes are `repeat`, `repeat-x`, `repeat-y`, and `no-repeat`.
+- Use one or two position keywords, lengths, or percentages. Percentages apply
+  to the space left after sizing the image.
+- Use `cover`, `contain`, or one or two sizes in lengths, percentages, or `auto`.
+  When only one dimension is explicit, the other follows the intrinsic aspect ratio.
+- The image is painted over the fallback color and clipped to the box, with the
+  border and content on top. Paginated blocks position the image per fragment.
+  Inline backgrounds follow the renderer's text-run boxes.
+- Multiple layers, gradients, and other shorthand components such as
+  `background-attachment` aren't supported. Unsupported declarations don't
+  override earlier supported ones.
+
+Relative references use the stylesheet's base for linked or imported CSS, and
+the document base for inline CSS. PNG, JPEG, SVG, and `data:` URIs use the same
+resolver and budgets as `<img>`. See [Security](security.md#resource-quotas-resourcelimits) for what
+happens when a resource is blocked or a tile grid is too large.
+
 ## PDF metadata and heading bookmarks
 
 ### Document Info dictionary

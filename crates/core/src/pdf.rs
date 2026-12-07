@@ -1,6 +1,6 @@
 //! ISO 32000-1 (PDF 1.7) document serialization using `pdf-writer`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -48,11 +48,27 @@ pub(crate) fn write_pdf(
     // Pre-encode all page content streams so `doc.fonts` records all used glyphs and Base 14 fonts
     let mut encoded_streams: Vec<Buf> = Vec::with_capacity(page_count);
     let mut unencoded_budget = max_bytes;
+    let mut page_images = Vec::with_capacity(page_count);
     for page in &doc.pages {
+        let mut used_images = BTreeSet::new();
         let mut content = Content::new();
         let mb = page.style.media_box;
-        for op in &page.ops {
+        for op in page.ops.iter().flat_map(|op| match op {
+            PaintOp::Background(ops) => ops.as_slice(),
+            _ => std::slice::from_ref(op),
+        }) {
             match op {
+                PaintOp::Background(_) => {}
+                PaintOp::Clip([x, y, w, h]) => {
+                    content
+                        .save_state()
+                        .rect((mb.x1 + x) as f32, (mb.y2 - (y + h)) as f32, *w as f32, *h as f32)
+                        .clip_nonzero()
+                        .end_path();
+                }
+                PaintOp::EndClip => {
+                    content.restore_state();
+                }
                 PaintOp::Rect(r) => {
                     let [cr, cg, cb] = r.color.rgb_f32();
                     let px = (mb.x1 + r.x) as f32;
@@ -80,6 +96,7 @@ pub(crate) fn write_pdf(
                         .restore_state();
                 }
                 PaintOp::Image(img) => {
+                    used_images.insert(img.image_index);
                     let px = (mb.x1 + img.x) as f32;
                     let py = (mb.y2 - (img.y + img.h)) as f32;
                     let name = format!("Im{}", img.image_index + 1);
@@ -208,6 +225,7 @@ pub(crate) fn write_pdf(
         let stream = content.finish();
         check_bytes(stream.len(), unencoded_budget)?;
         unencoded_budget -= stream.len();
+        page_images.push(used_images);
         encoded_streams.push(stream);
     }
 
@@ -233,14 +251,16 @@ pub(crate) fn write_pdf(
     }
 
     // Allocate image XObject refs (+ optional SMask ref)
-    let mut image_refs: Vec<(Ref, Option<Ref>)> = Vec::with_capacity(doc.images.len());
-    for img in &doc.images {
-        let img_ref = alloc();
-        let smask_ref = match &img.data {
-            ImagePixelData::Rgb { alpha: Some(_), .. } => Some(alloc()),
-            _ => None,
-        };
-        image_refs.push((img_ref, smask_ref));
+    let mut image_refs = BTreeMap::new();
+    for index in page_images.iter().flatten().copied() {
+        image_refs.entry(index).or_insert_with(|| {
+            let img_ref = alloc();
+            let smask_ref = match &doc.images[index].data {
+                ImagePixelData::Rgb { alpha: Some(_), .. } => Some(alloc()),
+                _ => None,
+            };
+            (img_ref, smask_ref)
+        });
     }
 
     // Allocate link annotation refs per page
@@ -334,11 +354,11 @@ pub(crate) fn write_pdf(
                     }
                 }
             }
-            if !image_refs.is_empty() {
+            if !page_images[page_idx].is_empty() {
                 let mut xobjs = resources.x_objects();
-                for (idx, &(img_ref, _)) in image_refs.iter().enumerate() {
+                for &idx in &page_images[page_idx] {
                     let key = format!("Im{}", idx + 1);
-                    xobjs.pair(Name(key.as_bytes()), img_ref);
+                    xobjs.pair(Name(key.as_bytes()), image_refs[&idx].0);
                 }
             }
         }
@@ -399,9 +419,8 @@ pub(crate) fn write_pdf(
     }
 
     // Write Image XObjects
-    for (idx, img) in doc.images.iter().enumerate() {
-        let (img_ref, smask_ref) = image_refs[idx];
-        write_image_xobject(&mut pdf, img, img_ref, smask_ref, max_bytes)?;
+    for (idx, (img_ref, smask_ref)) in image_refs {
+        write_image_xobject(&mut pdf, &doc.images[idx], img_ref, smask_ref, max_bytes)?;
     }
 
     // Write Outline tree if enabled

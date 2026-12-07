@@ -14,9 +14,10 @@
     },
     "files": [
         "adapter.json",
+        "background.json",
         "html.json",
         "paper.json",
         "response.json"
     ],
-    "case_count": 110
+    "case_count": 119
 }

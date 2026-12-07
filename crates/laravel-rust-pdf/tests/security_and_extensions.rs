@@ -980,3 +980,185 @@ fn memory_stylesheet_deduplicates_relative_and_leading_slash_spellings() {
         "/shared/base.css must deduplicate against shared/base.css"
     );
 }
+
+const BACKGROUND_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAFElEQVQImWOUielgQAJMDKgAnQ8ALlQBBqE34D0AAAAASUVORK5CYII=";
+
+#[test]
+fn css_backgrounds_share_resolver_cache_and_resource_limits_with_img() {
+    use base64::Engine;
+    use laravel_rust_pdf::{BaseContext, ResolvedResource, ResourceResolver};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ThemeResolver {
+        png: Vec<u8>,
+        requests: AtomicUsize,
+    }
+
+    impl ResourceResolver for ThemeResolver {
+        fn resolve(
+            &self,
+            reference: &str,
+            _: &BaseContext,
+            _: &EngineOptions,
+        ) -> laravel_rust_pdf::Result<ResolvedResource> {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            if reference == "theme.png" {
+                Ok(ResolvedResource::new(self.png.clone()))
+            } else {
+                Err(PdfError::ResourceDenied(reference.to_owned()))
+            }
+        }
+    }
+
+    let resolver = Arc::new(ThemeResolver {
+        png: base64::engine::general_purpose::STANDARD
+            .decode(BACKGROUND_PNG)
+            .expect("known PNG"),
+        requests: AtomicUsize::new(0),
+    });
+    let mut doc = Document::new().with_resolver(resolver.clone());
+    doc.options_mut().limits.max_asset_requests = 1;
+    doc.load_html("<style>div { background: white URL(theme.png) no-repeat center / 100% auto }</style><div>One</div><div>Two</div><img src=theme.png>");
+    let pdf = doc
+        .output_with_options(OutputOptions::with_compression(false))
+        .expect("shared image");
+    assert_eq!(resolver.requests.load(Ordering::Relaxed), 1);
+    assert_eq!(PdfFacts::parse(&pdf).image_count, 3);
+    assert_eq!(
+        String::from_utf8_lossy(&pdf).matches("/Subtype /Image").count(),
+        1
+    );
+
+    doc.load_html("<div style='background: url(theme.png) no-repeat'>One</div><img src=other.png>");
+    assert!(matches!(doc.output(), Err(PdfError::LimitExceeded(_))));
+
+    for cap in ["bytes", "decoded"] {
+        let mut doc = Document::new().with_resolver(resolver.clone());
+        let limits = &mut doc.options_mut().limits;
+        if cap == "bytes" {
+            limits.max_asset_bytes = 12;
+        } else {
+            limits.max_decoded_image_bytes = 15;
+        }
+        doc.load_html("<div style='background-image: url(theme.png)'>Header</div>");
+        assert!(matches!(doc.output(), Err(PdfError::LimitExceeded(_))), "{cap}");
+    }
+}
+
+#[test]
+fn css_background_paths_and_remote_urls_use_img_warning_policy() {
+    use base64::Engine;
+
+    let sandbox = unique_tmp_dir("background-chroot");
+    let root = sandbox.join("public");
+    fs::create_dir(&root).expect("chroot");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(BACKGROUND_PNG)
+        .expect("known PNG");
+    fs::write(sandbox.join("secret.png"), &png).expect("outside chroot");
+    fs::write(root.join("allowed.png"), &png).expect("inside chroot");
+    let path = root.join("document.html");
+    fs::write(
+        &path,
+        r#"
+        <div style="background: url(allowed.png) no-repeat">Local</div>
+        <div style="background-image: URL(https://example.invalid/blocked.png)">Remote</div>
+        <div style="background-image: url(file:///etc/passwd)">File</div>
+        <div style="background-image: url('../secret.png')">Traversal</div>
+        <div style="background-image: url(missing.png)">Missing</div>
+        <div style="background-image: url('data:image/png;base64,YmFk')">Corrupt</div>
+    "#,
+    )
+    .expect("test HTML");
+
+    let mut doc = Document::new();
+    doc.options_mut().chroot = vec![root];
+    doc.load_local_path(&path).expect("load confined HTML");
+    let facts = PdfFacts::parse(&doc.output().expect("non-strict PDF"));
+    assert_eq!(facts.image_count, 1);
+    for text in ["Local", "Remote", "File", "Traversal", "Missing", "Corrupt"] {
+        assert_eq!(facts.text_pages(text), vec![1]);
+    }
+    assert_eq!(doc.diagnostics().len(), 5);
+    doc.set_warnings(true);
+    assert!(matches!(doc.output(), Err(PdfError::Warnings(warnings)) if warnings.len() == 5));
+    fs::remove_dir_all(sandbox).expect("remove test files");
+}
+
+#[test]
+fn css_background_urls_follow_the_winning_stylesheet_base() {
+    use base64::Engine;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(BACKGROUND_PNG)
+        .expect("known PNG");
+    let mut resolver = MemoryResourceResolver::new();
+    resolver.insert("theme/cover.png", bytes);
+    resolver.insert(
+        "theme/banner.css",
+        b".banner { background: url(cover.png) no-repeat center / cover }".to_vec(),
+    );
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    doc.load_html(
+        "<link rel=stylesheet href=theme/banner.css><div class=banner>Header</div><img src=cover.png>",
+    );
+    let bytes = doc.output().expect("relative stylesheet URL");
+    assert_eq!(PdfFacts::parse(&bytes).image_count, 1);
+    assert_eq!(
+        doc.diagnostics().len(),
+        1,
+        "the document-relative img must not reuse the stylesheet-relative image"
+    );
+}
+
+#[test]
+fn css_background_svg_obeys_vector_limits_and_blocks_external_references() {
+    let mut resolver = MemoryResourceResolver::new();
+    resolver.insert(
+        "art.svg",
+        br#"<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8" fill="navy"/><image href="https://example.invalid/background.png"/></svg>"#.to_vec(),
+    );
+    let mut doc = Document::new().with_resolver(Arc::new(resolver));
+    doc.options_mut().limits.max_asset_requests = 1; // No secondary request for the SVG's external URL.
+    doc.load_html("<div style='background: url(art.svg) no-repeat'>Vector</div>");
+    let pdf = doc
+        .output_with_options(OutputOptions::with_compression(false))
+        .expect("safe SVG");
+    assert!(String::from_utf8_lossy(&pdf).contains(" re\nW\nn"));
+    assert!(PdfFacts::parse(&pdf).rgb_present([0, 0, 128]));
+    doc.options_mut().limits.max_svg_dim = 4;
+    assert!(matches!(doc.output(), Err(PdfError::LimitExceeded(_))));
+}
+
+#[test]
+fn css_background_tile_bombs_and_degenerate_sizes_are_bounded() {
+    // A valid 1x1 PNG. Its intrinsic tile size would produce millions of placements.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    for size in ["auto", "0 0", "0.00001pt 0.00001pt"] {
+        let mut doc = Document::new();
+        doc.load_html(format!(
+            r#"<div style="width: 10000pt; height: 10000pt; background: red url(data:image/png;base64,{png}) repeat 0 0 / {size}">Bounded</div>"#
+        ));
+        let pdf = doc
+            .output_with_options(OutputOptions::with_compression(false))
+            .expect("bounded PDF");
+        assert!(pdf.len() < 8192, "{size}: {} bytes", pdf.len());
+        assert!(!String::from_utf8_lossy(&pdf).contains("/Subtype /Image"));
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    }
+
+    // Many individually acceptable grids must still respect the document-wide tile cap.
+    let mut doc = Document::new();
+    let row = format!(
+        r#"<div style="width: 450pt; height: 80pt; background: url(data:image/png;base64,{png}) repeat 0 0 / 3pt 3pt"></div>"#
+    );
+    doc.load_html(row.repeat(12));
+    let pdf = doc
+        .output_with_options(OutputOptions::with_compression(false))
+        .expect("bounded document");
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches("/Subtype /Image").count(), 1);
+    let draws = text.matches("/Im1 Do").count();
+    assert_eq!(draws, 16_200); // Four complete 4,050-tile grids, then later grids are skipped.
+    assert!(pdf.len() < 1_000_000);
+}

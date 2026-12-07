@@ -21,7 +21,7 @@ mitigations for `laravel-rust-pdf-core` and `laravel-rust-pdf`.
 
 ### 1. Local file disclosure via `chroot` escape, symlink traversal, or TOCTOU races
 
-- **Threat:** Malicious `<img src>`, `<link rel="stylesheet">`, `@import`,
+- **Threat:** Malicious `<img src>`, CSS background URLs, `<link rel="stylesheet">`, `@import`,
   `@font-face`, or `loadFile()` references using `..` segments, sibling directory
   prefix collisions (`/srv/app-secret` vs `/srv/app`), `file://` URIs, symlinks
   pointing outside the configured root, special files (such as blocking FIFOs),
@@ -76,7 +76,7 @@ mitigations for `laravel-rust-pdf-core` and `laravel-rust-pdf`.
 
 - **Threat:** Crafted HTML, deeply nested DOM/CSS/SVG trees, giant table spans,
   large `data:` URIs, compressed 8-bit or 16-bit PNG decompression bombs,
-  malformed SVG paths, repeated SVG placements, recursive `@import` loops,
+  malformed SVG paths, repeated SVG placements, CSS tile grids, recursive `@import` loops,
   unbounded font-directory scans, oversized unbreakable blocks, or huge PDF
   streams could exhaust memory, stack space, or CPU time.
 - **Mitigation:**
@@ -112,6 +112,12 @@ mitigations for `laravel-rust-pdf-core` and `laravel-rust-pdf`.
       aggregate decoded memory budget (`max_decoded_image_bytes`), accounting
       for both native 16-bit buffers (such as `Rgba16` at 8 Bpp) and RGBA8 /
       split RGB+alpha conversion buffers.
+    - **CSS background images:** The same cache and asset/decoded-image
+      budgets handle `<img>` and backgrounds. A background grid is skipped
+      before emitting paint operations if a tile dimension is below 0.01 pt or
+      the grid would exceed 4,096 tiles per box fragment or 16,384 document-wide.
+      Each accepted tile shares its raster XObject or SVG command tree, counts
+      toward the drawing limit, and is clipped to the box in the PDF stream.
     - **Pagination, drawing operations, and PDF output:** Documents are capped
       at 10,000 pages (`max_pages`), 500,000 drawing operations including each
       placed SVG's path operations (`max_draw_ops`), and 64 MiB
@@ -182,7 +188,7 @@ under tight `ResourceLimits`:
   (`load_html_bytes`), CSS layout, pagination, and PDF 1.7 serialization.
 - `css_and_svg` — CSS 2.1, CSS Paged Media (`@page`, `@font-face`, `@import`),
   inline and wrapped `<svg>` vector path/shape rendering, and `data:` URI
-  decoding.
+  decoding, including background URL declarations and sizing.
 - `paper_and_headers` — `Content-Disposition` filename validation and header
   injection invariants, paper names and finite custom `PaperRect` bounds, PDF
   Info metadata, security-sensitive `EngineOptions`, empty-chroot denial, and
