@@ -232,15 +232,17 @@ fn paginated_block_borders_stay_between_background_and_foreground() {
         .collect();
     assert_eq!(streams.len(), 2);
 
-    for (stream, text, edges) in [
+    for (stream, text, rect, edges) in [
         (
             streams[0],
             "(First) Tj",
+            "20 20 100 752 re",
             ["20 772 m\n120 772 l", "120 772 m\n120 20 l", "20 772 m\n20 20 l"],
         ),
         (
             streams[1],
             "(Second) Tj",
+            "20 730 100 42 re",
             [
                 "120 772 m\n120 730 l",
                 "20 730 m\n120 730 l",
@@ -248,17 +250,21 @@ fn paginated_block_borders_stay_between_background_and_foreground() {
             ],
         ),
     ] {
-        let fill = stream.find("1 0 0 rg").expect("background color");
-        let clip = stream.find(" re\nW\nn").expect("image clip");
-        let image = stream.find("/Im1 Do").expect("background image");
+        let fill = stream
+            .find(&format!("1 0 0 rg\n{rect}\nf\n"))
+            .expect("red rectangle fill");
+        let clip = stream.find(&format!("{rect}\nW\nn\n")).expect("image clip");
+        let image = stream.find("/Im1 Do\n").expect("background image");
+        let begin_text = stream.find("\nBT\n").expect("begin foreground text");
         let text = stream.find(text).expect("foreground text");
-        assert!(fill < clip && clip < image && image < text);
+        let end_text = stream.find("\nET\n").expect("end foreground text");
+        assert!(fill < clip && clip < image && image < begin_text && begin_text < text && text < end_text);
         assert_eq!(stream.matches("0 0 0 RG").count(), edges.len());
         for edge in edges {
             let edge_at = stream
-                .find(edge)
-                .unwrap_or_else(|| panic!("missing edge {edge:?} in {stream}"));
-            assert!(image < edge_at && edge_at < text);
+                .find(&format!("{edge}\nS\n"))
+                .unwrap_or_else(|| panic!("missing stroked edge {edge:?} in {stream}"));
+            assert!(image < edge_at && edge_at < begin_text);
         }
     }
 }

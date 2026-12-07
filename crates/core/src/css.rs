@@ -2017,11 +2017,11 @@ fn extract_braced_block<'a>(input: &'a str, i: &mut usize, max_depth: usize) -> 
     let mut quote: Option<u8> = None;
     while *i < bytes.len() && depth > 0 {
         let b = bytes[*i];
+        if b == b'\\' {
+            *i += css_escape_len(bytes, *i);
+            continue;
+        }
         if let Some(q) = quote {
-            if b == b'\\' && *i + 1 < bytes.len() {
-                *i += css_escape_len(bytes, *i);
-                continue;
-            }
             if b == q || is_css_newline(char::from(b)) {
                 quote = None;
             }
@@ -2614,6 +2614,37 @@ fn split_declarations(body: &str) -> Vec<&str> {
 mod tests {
     use super::*;
     use crate::html::parse_html;
+
+    #[test]
+    fn escaped_unquoted_delimiters_do_not_end_stylesheet_rules() -> Result<()> {
+        let options = EngineOptions::default();
+        let dom = parse_html("<div>Header</div>", &options.limits, false)?;
+        let node = (0..dom.nodes.len())
+            .find(|&node| dom.tag_name(node) == Some("div"))
+            .ok_or_else(|| PdfError::Render("missing div".to_owned()))?;
+        for delimiter in [r"\}", r"\{", r#"\""#, r"\'", r"\/\*"] {
+            let css = format!(
+                "div {{ --marker: {delimiter}; /* comment */ color: blue; background-image: url(safe.png) }}"
+            );
+            let mut sheet = Stylesheet::default();
+            sheet.parse_into(&css, &options, &BaseContext::default(), |_, _| Ok(()))?;
+            let style = sheet.compute_style(
+                &dom,
+                node,
+                &ComputedStyle::root_default("serif"),
+                96.0,
+                12.0,
+                &SelectorWork::new(),
+            )?;
+            assert_eq!(Some(style.color), parse_color("blue"), "{delimiter}");
+            assert_eq!(
+                style.background.image.as_ref().map(|img| img.src.as_ref()),
+                Some("safe.png"),
+                "{delimiter}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn inline_url_cache_retains_only_background_urls() -> Result<()> {
