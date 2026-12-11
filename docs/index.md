@@ -31,7 +31,7 @@ Community package, not affiliated with Laravel.
 
 | If you want to… | Read |
 | --- | --- |
-| Map `barryvdh/laravel-dompdf` to Rust, review PHP differences, or upgrade from 0.1 to 0.2 | [Migrating from PHP](migrating-from-php.md) |
+| Map `barryvdh/laravel-dompdf` to Rust, review PHP differences, or upgrade an earlier release | [Migrating from PHP](migrating-from-php.md) |
 
 ## Crates and design documents
 

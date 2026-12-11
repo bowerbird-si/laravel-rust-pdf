@@ -6,6 +6,38 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+Requires `laravel-rust` 0.3 (was 0.2).
+
+### Changed
+
+- **Breaking:** requires `laravel-rust` 0.3 (was 0.2).
+
+### Fixed
+
+- Update the locked `serde_json` version for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+### Migration from 0.2
+
+Before:
+
+```toml
+[dependencies]
+laravel-rust = "0.2"
+laravel-rust-pdf = "0.2"
+```
+
+After:
+
+```toml
+[dependencies]
+laravel-rust = "0.3"
+laravel-rust-pdf = "0.3"
+```
+
+If you depend directly on the framework-free core, update `laravel-rust-pdf-core` to `0.3`.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

@@ -4,7 +4,7 @@ members = ["crates/core", "crates/laravel-rust-pdf"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -20,7 +20,7 @@ encoding_rs = "0.8"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 html5ever = "0.40"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-laravel-rust = { version = "0.2", default-features = false }
+laravel-rust = { version = "0.3", default-features = false }
 pdf-writer = "0.15"
 read-fonts = "0.47"
 roxmltree = "0.21"

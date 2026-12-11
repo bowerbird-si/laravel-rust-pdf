@@ -6,7 +6,7 @@ Install `laravel-rust-pdf`, register `PdfServiceProvider`, configure `PDF_*` set
 
 | Crate | Framework dependency | Default paper | Use when |
 | --- | --- | --- | --- |
-| `laravel-rust-pdf` | `laravel-rust` 0.2 | A4 portrait | Rendering views, saving to Laravel storage disks, or returning HTTP responses. |
+| `laravel-rust-pdf` | `laravel-rust` 0.3 | A4 portrait | Rendering views, saving to Laravel storage disks, or returning HTTP responses. |
 | `laravel-rust-pdf-core` | none | Letter portrait | Generating PDFs from HTML in a CLI, worker, or non-Laravel service. |
 
 Both crates enforce `#![forbid(unsafe_code)]`, produce standard ISO 32000-1 PDF 1.7 bytes in memory, and require no PHP runtime, headless browser, or native rendering library.
@@ -23,7 +23,7 @@ Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-pdf = "0.2"
+laravel-rust-pdf = "0.3"
 ```
 
 To use the framework-free engine alone:

@@ -1,6 +1,6 @@
 # Migrating from PHP
 
-Map `barryvdh/laravel-dompdf` v3.1.2 methods and `config/dompdf.php` keys to Rust, review PHP differences, and upgrade from 0.1 to 0.2.
+Map `barryvdh/laravel-dompdf` v3.1.2 methods and `config/dompdf.php` keys to Rust, review PHP differences, and upgrade an earlier Rust release.
 
 ## Side-by-side example
 
@@ -118,6 +118,11 @@ Every diverged ability is also tracked in [`parity.toml`](../parity.toml) alongs
 2. **Pre-render vs post-render `add_info`:** Calling `add_info("Title", ...)` before `render()` is overridden if the HTML contains `<title>`. Call `add_info` after `render()` to force an override.
 3. **Relative assets require both `chroot` and base path:** Setting `set_base_path` (or `PDF_PUBLIC_PATH`) controls URL resolution only; it does not grant permission. Also include that directory in `PDF_CHROOT`.
 4. **Blocking async workers:** PHP-FPM runs one request per process; in Tokio-based Laravel for Rust apps, wrap large PDF renders in `tokio::task::spawn_blocking` (see [Laravel integration](laravel.md#offloading-cpu-bound-rendering-in-async-handlers)).
+
+## Upgrading from 0.2 to 0.3
+
+Update `laravel-rust-pdf` to `0.3` and `laravel-rust` to `0.3` in your `Cargo.toml`.
+If you use the framework-free core directly, update `laravel-rust-pdf-core` to `0.3` instead.
 
 ## Upgrading from 0.1 to 0.2
 

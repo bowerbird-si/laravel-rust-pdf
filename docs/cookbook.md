@@ -8,7 +8,7 @@ Recipes 1–7 are compiled and asserted in [`cookbook.rs`](../crates/laravel-rus
 
 **Goal:** Render an A4 invoice with running top-right headers, `Page X of Y` footer counters, a repeating table header, and a post-render PDF `Title` override.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"`.
+**Setup:** Requires `laravel-rust-pdf = "0.3"`.
 
 ```rust
 use laravel_rust_pdf::{Orientation, OutputOptions, Pdf, Result};
@@ -83,7 +83,7 @@ fn render_invoice() -> Result<Vec<u8>> {
 
 **Goal:** Build a compact landscape report with nested PDF viewer bookmarks from `<h1>` / `<h2>` headings and an inline `<svg>` bar chart.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"`.
+**Setup:** Requires `laravel-rust-pdf = "0.3"`.
 
 ```rust
 use laravel_rust_pdf::{Orientation, OutputOptions, Pdf, Result};
@@ -121,7 +121,7 @@ fn render_ops_report() -> Result<Vec<u8>> {
 
 **Goal:** Load an HTML file and its relative CSS inside an explicit `chroot`, register a TrueType font for Unicode glyphs (`ČŁ€`), bundle in-memory stylesheets via `MemoryResourceResolver`, and escalate missing assets to errors.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"` and a valid TrueType font byte slice (`font_bytes: Vec<u8>`) whose OS/2 `fsType` permits embedding.
+**Setup:** Requires `laravel-rust-pdf = "0.3"` and a valid TrueType font byte slice (`font_bytes: Vec<u8>`) whose OS/2 `fsType` permits embedding.
 
 ```rust
 use std::path::Path;
@@ -171,7 +171,7 @@ fn render_with_assets(assets_dir: &Path, font_bytes: Vec<u8>) -> Result<Vec<u8>>
 
 **Goal:** Gate remote HTTP(S) references through `validate_remote_url_with_addresses` so private, loopback, and unlisted hosts are rejected, and enforce explicit page budgets with `ResourceLimits`.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"`.
+**Setup:** Requires `laravel-rust-pdf = "0.3"`.
 
 ```rust
 use std::sync::Arc;
@@ -234,7 +234,7 @@ fn check_policy_and_limits() -> Result<()> {
 
 **Goal:** Boot a Laravel for Rust application with `PdfServiceProvider`, render a MiniJinja view with merge defaults, produce RFC 8187 `download` and `stream` responses, and save the PDF to a Laravel storage disk.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"` and `laravel-rust = "0.2"` (with a view engine such as the `minijinja` feature or `oxblade`) and `PdfServiceProvider` registered on your `Application`.
+**Setup:** Requires `laravel-rust-pdf = "0.3"` and `laravel-rust = "0.3"` (with a view engine such as the `minijinja` feature or `oxblade`) and `PdfServiceProvider` registered on your `Application`.
 
 ```rust
 use laravel::http::{Response, StatusCode};
@@ -279,7 +279,7 @@ async fn export_invoice(disk: &Disk) -> Result<Response> {
 
 **Goal:** Render named templates through your own `ViewRenderer` implementation in a CLI tool, worker, or test without booting a full `laravel::Application`.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"` and `serde_json`.
+**Setup:** Requires `laravel-rust-pdf = "0.3"` and `serde_json`.
 
 ```rust
 use laravel_rust_pdf::{Orientation, PdfConfig, PdfFactory, Result, ViewRenderer};
@@ -328,7 +328,7 @@ fn render_release_notes() -> Result<Vec<u8>> {
 
 **Goal:** Use `laravel-rust-pdf-core::Document` without `laravel-rust`, decode `ISO-8859-1` HTML bytes, set multiple Info fields at once, and produce uncompressed PDF streams for inspection.
 
-**Setup:** Requires `laravel-rust-pdf-core = "0.2"` (or `laravel-rust-pdf = "0.2"`, which re-exports `Document`).
+**Setup:** Requires `laravel-rust-pdf-core = "0.3"` (or `laravel-rust-pdf = "0.3"`, which re-exports `Document`).
 
 ```rust
 use std::collections::BTreeMap;
@@ -371,7 +371,7 @@ fn render_legacy_menu() -> Result<Vec<u8>> {
 
 **Goal:** Paint a CSS `background` shorthand banner (`#e8eff5 url(banner.png) no-repeat center / cover`) from `MemoryResourceResolver`, and verify how blocked remote background URLs keep fallback color and foreground text while recording `DiagnosticKind::Resource`.
 
-**Setup:** Requires `laravel-rust-pdf = "0.2"` and a valid PNG, JPEG, or SVG byte slice (`banner_png: Vec<u8>`).
+**Setup:** Requires `laravel-rust-pdf = "0.3"` and a valid PNG, JPEG, or SVG byte slice (`banner_png: Vec<u8>`).
 
 ```rust
 use std::sync::Arc;
