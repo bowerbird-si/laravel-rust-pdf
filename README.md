@@ -82,6 +82,7 @@ See the [guide](docs/index.md).
 <!-- kit:related -->
 ## Related packages
 
+- [`laravel-go-pdf`](https://github.com/bowerbird-si/laravel-go-pdf): the Go version of this package.
 - [`laravel-rust-purifier`](https://github.com/bowerbird-si/laravel-rust-purifier) ([docs](https://oss.bowerbird.si/purifier/)): clean untrusted rich HTML with an allow-list before rendering PDFs.
 - [`laravel-rust-image`](https://github.com/bowerbird-si/laravel-rust-image) ([docs](https://oss.bowerbird.si/image/)): resize and re-encode images before embedding them in PDFs.
 - [`oxblade`](https://github.com/bowerbird-si/oxblade) ([docs](https://oss.bowerbird.si/oxblade/)): render Blade templates directly into PDF 1.7 from Laravel views.
