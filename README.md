@@ -12,7 +12,7 @@ Rust port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dom
 
 ```toml
 [dependencies]
-laravel-rust-pdf = "0.3"
+laravel-rust-pdf = "0.4"
 ```
 
 ```rust
@@ -72,7 +72,7 @@ See the [guide](docs/index.md).
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
 | `laravel-rust-pdf-core` | none | — | — | 1.99 |
-| `laravel-rust-pdf` | `laravel-rust` 0.3 | 0.3.0 | 0.3.0 | 1.99 |
+| `laravel-rust-pdf` | `laravel-rust` 0.4 | 0.4.0 | 0.4.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
