@@ -1,7 +1,7 @@
 # laravel-rust-pdf
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-pdf/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-pdf/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/laravel-rust-pdf?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/laravel-rust-pdf) [![docs.rs](https://img.shields.io/docsrs/laravel-rust-pdf?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/laravel-rust-pdf) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20119%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-pdf/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-pdf/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/laravel-rust-pdf?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/laravel-rust-pdf) [![docs.rs](https://img.shields.io/docsrs/laravel-rust-pdf?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/laravel-rust-pdf) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20119%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
 <!-- /kit:badges -->
 
 Rust port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dompdf): render HTML to PDF in Laravel for Rust. Community package, not affiliated with Laravel.
@@ -12,7 +12,7 @@ Rust port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dom
 
 ```toml
 [dependencies]
-laravel-rust-pdf = "0.4"
+laravel-rust-pdf = "0.5"
 ```
 
 ```rust
@@ -72,7 +72,7 @@ See the [guide](docs/index.md).
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
 | `laravel-rust-pdf-core` | none | — | — | 1.99 |
-| `laravel-rust-pdf` | `laravel-rust` 0.4 | 0.4.0 | 0.4.0 | 1.99 |
+| `laravel-rust-pdf` | `laravel-rust` 0.5 | 0.5.0 | 0.5.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
