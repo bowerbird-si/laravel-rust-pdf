@@ -100,6 +100,11 @@ pub(crate) fn parse_svg(xml_bytes: &[u8], dpi: f64, limits: &ResourceLimits) -> 
     }
     let xml = std::str::from_utf8(xml_bytes)
         .map_err(|e| PdfError::Render(format!("SVG is not valid UTF-8: {e}")))?;
+    if xml.matches("xmlns").nth(256).is_some() {
+        return Err(PdfError::LimitExceeded(
+            "SVG XML namespace declarations exceeded limit".to_owned(),
+        ));
+    }
     check_xml_depth(xml, limits.max_nesting_depth.min(64))?;
 
     let doc = XmlDocument::parse_with_options(
@@ -829,6 +834,22 @@ fn next_num(s: &str, i: &mut usize) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limit_xml_namespace_declarations() {
+        let declarations = (0..256)
+            .map(|i| format!(" xmlns:p{i}='urn:{i}'"))
+            .collect::<String>();
+        let parse = |extra: &str| {
+            parse_svg(
+                format!("<svg width='1' height='1'{declarations}{extra}/>").as_bytes(),
+                96.0,
+                &ResourceLimits::default(),
+            )
+        };
+        assert!(parse("").is_ok());
+        assert!(matches!(parse(" xmlns:q='q'"), Err(PdfError::LimitExceeded(_))));
+    }
 
     #[test]
     fn xml_depth_preflight_skips_doctype_markup() -> Result<()> {
